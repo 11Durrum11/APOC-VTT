@@ -2609,7 +2609,7 @@ setInterval(loadSharedEntries, 60000);
       pairing.set(key, { t: s.downT, x: s.sx, y: s.sy });
       if (opts.onUnpaired && !(s.ptype !== "mouse" && Date.now() - s.downT > 550)) {   /* APOC-V316: the unpaired outcome arms on TOUCH too (Shaun's ruling, 2026-11-16) — the delay below already reads winFor(s.ptype): 650 ms mouse / 900 ms touch. Was mouse-only through v3.15. One hold-out, same ruling: a non-mouse press HELD past 550 ms never arms — a held press is Group Grab's gesture class (its own long-press timer is 550 ms), not a tap; mouse behaviour is byte-identical. */
         cancelPendingRadial();
-        const delay = Math.max(0, s.downT + w - Date.now());
+        const delay = s.ptype === "mouse" ? 0 : Math.max(0, s.downT + w - Date.now());   /* APOC-V319 (v3.19, 2026-12-03): MOUSE fires the unpaired outcome on release — a mouse click's radial opens NOW, not after the 650 ms pairing window. The pairing window itself is UNCHANGED (w above, still computed from pointerdown times): a second mouse press inside it still pairs to the card, and that press closes the just-opened radial first (the capture-phase pointerdown handler + onAnyPress), so a double-click converts radial -> card with no move and no save, exactly as before. TOUCH keeps the full 900 ms delay, byte-identical. */
         const rec = { key, timer: 0 };
         rec.timer = setTimeout(() => { if (pendingRadial === rec) { pendingRadial = null; try { opts.onUnpaired(s); } catch (err) {} } }, delay);
         pendingRadial = rec;
@@ -3074,8 +3074,11 @@ setInterval(loadSharedEntries, 60000);
      a paired second press opens the verbiage/place card (the
      double-press sequence itself never moves or saves the pin);
      an unpaired single click opens the options radial once its
-     pairing window lapses unpaired and undragged — 650ms mouse /
-     900ms touch. APOC-V316 (v3.16, 2026-11-17; Shaun's ruling
+     pairing window lapses unpaired and undragged — 900ms touch;
+     MOUSE opens it on release (APOC-V319, v3.19, 2026-12-03: the
+     650ms mouse pairing window still governs pairing itself, so a
+     second press inside it converts the radial to the card).
+     APOC-V316 (v3.16, 2026-11-17; Shaun's ruling
      2026-11-16) arms the radial on TOUCH too, superseding the
      APOC-V288/V302 "a single touch tap does nothing" line below in
      the machine's history: a single touch tap now opens the radial
@@ -3108,7 +3111,8 @@ setInterval(loadSharedEntries, 60000);
      presentations (where a pin's verbiage is the Leaflet popup) the
      radial does not engage. */
   let pinRadialEl = null;
-  function closePinRadial(){ if (pinRadialEl) { pinRadialEl.remove(); pinRadialEl = null; } }
+  let pinRadialCtx319 = null;   /* APOC-V319 (v3.19): {id, x, y, until} of the pin whose radial is open — read by the convert guard in the pointerdown handler below; cleared on every radial close */
+  function closePinRadial(){ if (pinRadialEl) { pinRadialEl.remove(); pinRadialEl = null; } pinRadialCtx319 = null; }
   PointerMachine313.onAnyPress(() => closePinRadial());
   document.addEventListener("pointerdown", ev => {
     /* Any new press anywhere retires a pending radial (that press's
@@ -3117,6 +3121,33 @@ setInterval(loadSharedEntries, 60000);
        in progress, not a close. Capture phase: this runs before the
        pressed pin's own handlers, so pressing a second pin closes
        the first pin's radial before anything else happens. */
+    /* APOC-V319 (v3.19, 2026-12-03) CONVERT GUARD: with the mouse
+       radial opening on release, a double-click's second press can
+       land on the radial's own buttons — the wide Lock pill overlays
+       the pin's dot (measured: elementFromPoint at the dot returns
+       the Lock button, and the press toggled the lock instead of
+       pairing). A MOUSE press on the radial that lands within the
+       pairing window (650 ms) and the machine's own pairing distance
+       (24 px) of the pin's dot IS that second press: route it to the
+       pin's pointer-machine binding, so the ordinary pair path runs —
+       the claim's any-press hooks close the radial, the paired
+       outcome opens the card, the pin neither moves nor saves, and
+       the pill under the press never fires. A press on a pill farther
+       than 24 px from the dot is a genuine option choice and falls
+       through untouched. Mouse only: the touch radial opens only
+       after its 900 ms window has lapsed, so no touch press can ever
+       meet an open radial inside a pairing window. */
+    if (pinRadialEl && pinRadialCtx319 && ev.pointerType === "mouse" && ev.button === 0
+        && ev.target && pinRadialEl.contains(ev.target)
+        && Date.now() <= pinRadialCtx319.until
+        && Math.hypot(ev.clientX - pinRadialCtx319.x, ev.clientY - pinRadialCtx319.y) <= 24) {
+      const m319 = window.__apoc308 && window.__apoc308.marker(pinRadialCtx319.id);
+      const o319 = m319 && m319.__pm313;
+      if (o319 && PointerMachine313.claim(o319, ev, m319.getElement())) {
+        ev.preventDefault(); ev.stopPropagation();
+        return;
+      }
+    }
     PointerMachine313.cancelPendingRadial();
     if (pinRadialEl && !(ev.target && pinRadialEl.contains(ev.target))) closePinRadial();
   }, true);
@@ -3198,6 +3229,7 @@ setInterval(loadSharedEntries, 60000);
       else if (o.id === "shelve") { if (typeof shelveMarker303 === "function") shelveMarker303(mk); }
       else if (o.id === "delete") { deleteMarkerFlow(mk); }
     });
+    if (pinRadialEl) { try { const pt319 = map.latLngToContainerPoint(toLatLng(mk.x, mk.y)); const cr319 = map.getContainer().getBoundingClientRect(); pinRadialCtx319 = { id: mk.id, x: cr319.left + pt319.x, y: cr319.top + pt319.y, until: Date.now() + 650 }; } catch (e) {} }   /* APOC-V319: arm the convert guard for this pin's dot (650 ms pairing window from the radial's open — the machine's own downT check stays the pairing authority) */
   }
   const newId = () => "m-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
   window.map = map; window.toXY = toXY; window.newId = newId;
@@ -12519,7 +12551,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-11-17-1552";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-03-1500";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
