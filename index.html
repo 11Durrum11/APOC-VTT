@@ -12667,7 +12667,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-03-2034";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-03-2125";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -17469,6 +17469,21 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     return cv.toDataURL("image/png");
   }
   var STAIRS = [["stairs-up", "Stairs up"], ["stairs-down", "Stairs down"], ["ladder", "Ladder"], ["hatch", "Iron hatch"]];
+  /* APOC-V325 (v3.25, land342): STAIRS SCOPE FIX. The stairs tap and drag
+     handlers below live in THIS script block, but arLayerPatch() is private
+     to the assets block's IIFE — every stairs placement threw
+     "arLayerPatch is not defined" and placed nothing. Repair follows this
+     page's own idiom for exactly this helper: the new-art block carries a
+     verbatim local copy (arLayerPatch2, with centrePct2/dropPoint2); the
+     stairs block now carries its own verbatim local copy. Body is identical
+     to arLayerPatch()/arLayerPatch2() — same drawLayerSel read, same
+     layer/gm/fg outputs — so the placed record shape is unchanged and the
+     assets block's in-scope callers are untouched. */
+  function arLayerPatchStairs(){
+    var s = document.getElementById("drawLayerSel");
+    var v = s ? s.value : "shared";
+    return v === "gm" ? { layer: "gm", gm: true } : v === "fg" ? { layer: "fg", gm: false, fg: true } : { layer: "shared", gm: false };
+  }
   function placeStamp(it, label){
     if (!window.vttDraw || !window.vttDraw.items) { sayAr("The drawing layer isn't ready yet."); return; }
     window.vttDraw.items().push(it);
@@ -17504,7 +17519,7 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       if (!b) return;
       e.stopPropagation();
       var p = centrePct();
-      placeStamp({ type: "stamp", x: p.x, y: p.y, size: 2, rot: 0, img: b.dataset.img, ...arLayerPatch(), steam: 1, name: b.dataset.name }, b.dataset.name);
+      placeStamp({ type: "stamp", x: p.x, y: p.y, size: 2, rot: 0, img: b.dataset.img, ...arLayerPatchStairs(), steam: 1, name: b.dataset.name }, b.dataset.name);
     }, true);
     catsEl2.addEventListener("pointerdown", function(e){
       var b = e.target && e.target.closest ? e.target.closest(".ar-tile[data-kind=\"stairs\"]") : null;
@@ -17530,7 +17545,7 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
           var llS = window.map.containerPointToLatLng(window.L.point(ev.clientX - r.left, ev.clientY - r.top));
           var pS = window.toXY(llS);
           var px = Math.max(2, Math.min(98, pS.x)), py = Math.max(2, Math.min(98, pS.y));
-          placeStamp({ type: "stamp", x: px, y: py, size: 2, rot: 0, img: b.dataset.img, ...arLayerPatch(), steam: 1, name: b.dataset.name }, b.dataset.name);
+          placeStamp({ type: "stamp", x: px, y: py, size: 2, rot: 0, img: b.dataset.img, ...arLayerPatchStairs(), steam: 1, name: b.dataset.name }, b.dataset.name);
         }
       }
       window.addEventListener("pointermove", mv, true);
