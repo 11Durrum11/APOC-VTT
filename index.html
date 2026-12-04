@@ -7416,7 +7416,14 @@ setInterval(loadSharedEntries, 60000);
   const fogR2 = v => Math.round(v * 100) / 100;
   function fogStampAt(p){
     const R = fogBrushCells * cellNow();
-    return { x: fogR2(p.x - R / MW * 100), y: fogR2(p.y - R / MH * 100), w: fogR2(2 * R / MW * 100), h: fogR2(2 * R / MH * 100), o: 1 };
+    /* APOC-V331 (F-D2): centre-clamp per axis — the stamp's centre is
+       kept >= r and <= 100 - r on each axis, so no stamp extends past
+       the map frame (x >= 0, y >= 0, x + w <= 100, y + h <= 100) while
+       its w/h (and so every ellipse consumer's geometry) is untouched.
+       Mid-map points pass through unchanged. */
+    const rx = R / MW * 100, ry = R / MH * 100;
+    const cx = Math.min(Math.max(p.x, rx), Math.max(rx, 100 - rx)), cy = Math.min(Math.max(p.y, ry), Math.max(ry, 100 - ry));
+    return { x: fogR2(cx - rx), y: fogR2(cy - ry), w: fogR2(2 * rx), h: fogR2(2 * ry), o: 1 };
   }
   function fogStampWanted(p){
     /* The covered-centre skip is a REVEAL rule (don't restamp painted
@@ -7459,7 +7466,7 @@ setInterval(loadSharedEntries, 60000);
   }
   map.on("mousedown", e => {
     if (isProjecting()) return;
-    if (armedMode === "fog-reveal" || armedMode === "fog-hide") { drawStart = toXY(e.latlng); if (fogBrushOn) { fogStroke = []; fogStrokeTries = 0; fogBrushTryStamp(drawStart, true); fogStrokePreview(); } return; }
+    if (armedMode === "fog-reveal" || armedMode === "fog-hide") { drawStart = toXY(e.latlng); fogLastPt348 = drawStart; fogArmFallback348(); if (fogBrushOn) { fogStroke = []; fogStrokeTries = 0; fogBrushTryStamp(drawStart, true); fogStrokePreview(); } return; }
     if (armedMode !== "draw") return;
     const tool = $("drawTool").value;
     const p = toXY(e.latlng);
@@ -7525,6 +7532,7 @@ setInterval(loadSharedEntries, 60000);
     const p = toXY(e.latlng);
     previewLayer.clearLayers();
     if (armedMode === "fog-reveal" || armedMode === "fog-hide") {
+      fogLastPt348 = p;
       if (fogBrushOn && fogStroke) { fogBrushTryStamp(p, false); fogStrokePreview(); return; }
       const r = rectFromDrag(drawStart, p);
       previewLayer.addLayer(L.rectangle([toLatLng(r.x, r.y), toLatLng(r.x + r.w, r.y + r.h)], { color: "#e8a33d", weight: 1, dashArray: "5 5", fill: false, interactive: false }));
@@ -7551,6 +7559,82 @@ setInterval(loadSharedEntries, 60000);
     }
   });
   map.on("dblclick", () => { if (armedMode === "draw" && $("drawTool").value === "poly") finishPoly(); });
+  /* APOC-V331 (F-D1): the ONE fog commit path, shared by the Leaflet
+     mouseup below and the off-map release fallback after it. A stroke
+     in progress commits on release WHEREVER the release happens: the
+     Leaflet handler fires for on-map releases; the document mouseup
+     fallback fires for releases over page chrome or other panels,
+     which never reach Leaflet. The two are mutually exclusive —
+     whichever runs first consumes drawStart (and the brush stroke),
+     so an on-map release commits exactly once, through the Leaflet
+     route, with the identical end state. A window blur mid-stroke
+     (the pointer left the window entirely) commits at the last
+     tracked drag point through the same path. The fallback listeners
+     exist only during a stroke (registered at fog mousedown, removed
+     by the commit) — see fogArmFallback348 below. */
+  let fogLastPt348 = null;
+  async function fogFinishStroke348(start, p){
+    fogDisarmFallback348();
+    if (fogBrushOn) {
+      const stroke = fogStroke, tries = fogStrokeTries;
+      fogStroke = null; fogStrokeTries = 0;
+      if (!stroke || !tries) return;
+      if (armedMode === "fog-reveal") {
+        for (const q of stroke) fogState.revealed.push(q);
+        if (!fogState.enabled) { fogState.enabled = true; $("fogEnabled").checked = true; }
+        const ok = await saveFog(); renderFog();
+        $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
+      } else {
+        fogState.revealed = fogState.revealed.filter(q => !stroke.some(st => fogBrushHideHit(st, q)));
+        const ok = await saveFog(); renderFog();
+        $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
+      }
+      return;
+    }
+    const r = rectFromDrag(start, p);
+    if (r.w < 0.2 || r.h < 0.2) return;
+    if (armedMode === "fog-reveal") {
+      fogState.revealed.push(r);
+      if (!fogState.enabled) { fogState.enabled = true; $("fogEnabled").checked = true; }
+      const ok = await saveFog(); renderFog();
+      $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
+    } else {
+      fogState.revealed = fogState.revealed.filter(q => !(q.x < r.x + r.w && q.x + q.w > r.x && q.y < r.y + r.h && q.y + q.h > r.y));
+      const ok = await saveFog(); renderFog();
+      $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
+    }
+  }
+  function fogReleaseOutside348(pt){
+    if (!drawStart) return;
+    if (armedMode !== "fog-reveal" && armedMode !== "fog-hide") return;
+    const start = drawStart;
+    drawStart = null; drawPts = null;
+    previewLayer.clearLayers();
+    fogFinishStroke348(start, pt || start);
+  }
+  function fogDocUp348(e){
+    if (!drawStart) return;
+    if (armedMode !== "fog-reveal" && armedMode !== "fog-hide") return;
+    let pt = fogLastPt348;
+    try { pt = toXY(map.mouseEventToLatLng(e)); } catch (err) {}
+    fogReleaseOutside348(pt);
+  }
+  function fogWinBlur348(){ fogReleaseOutside348(fogLastPt348); }
+  /* The fallback listeners are registered ONLY while a fog stroke is
+     in progress (fogArmFallback348, called from the fog mousedown)
+     and removed by the commit path itself (fogDisarmFallback348,
+     called at the top of fogFinishStroke348) — they have no presence
+     on the page outside an active fog stroke. */
+  function fogArmFallback348(){
+    document.removeEventListener("mouseup", fogDocUp348);
+    document.addEventListener("mouseup", fogDocUp348);
+    window.removeEventListener("blur", fogWinBlur348);
+    window.addEventListener("blur", fogWinBlur348);
+  }
+  function fogDisarmFallback348(){
+    document.removeEventListener("mouseup", fogDocUp348);
+    window.removeEventListener("blur", fogWinBlur348);
+  }
   map.on("mouseup", async e => {
     if (!drawStart) return;
     const start = drawStart, startPts = drawPts;
@@ -7558,34 +7642,7 @@ setInterval(loadSharedEntries, 60000);
     previewLayer.clearLayers();
     const p = toXY(e.latlng);
     if (armedMode === "fog-reveal" || armedMode === "fog-hide") {
-      if (fogBrushOn) {
-        const stroke = fogStroke, tries = fogStrokeTries;
-        fogStroke = null; fogStrokeTries = 0;
-        if (!stroke || !tries) return;
-        if (armedMode === "fog-reveal") {
-          for (const q of stroke) fogState.revealed.push(q);
-          if (!fogState.enabled) { fogState.enabled = true; $("fogEnabled").checked = true; }
-          const ok = await saveFog(); renderFog();
-          $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
-        } else {
-          fogState.revealed = fogState.revealed.filter(q => !stroke.some(st => fogBrushHideHit(st, q)));
-          const ok = await saveFog(); renderFog();
-          $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
-        }
-        return;
-      }
-      const r = rectFromDrag(start, p);
-      if (r.w < 0.2 || r.h < 0.2) return;
-      if (armedMode === "fog-reveal") {
-        fogState.revealed.push(r);
-        if (!fogState.enabled) { fogState.enabled = true; $("fogEnabled").checked = true; }
-        const ok = await saveFog(); renderFog();
-        $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
-      } else {
-        fogState.revealed = fogState.revealed.filter(q => !(q.x < r.x + r.w && q.x + q.w > r.x && q.y < r.y + r.h && q.y + q.h > r.y));
-        const ok = await saveFog(); renderFog();
-        $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
-      }
+      await fogFinishStroke348(start, p);
       return;
     }
     if (armedMode !== "draw") return;
@@ -12847,7 +12904,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-0804";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-0900";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
