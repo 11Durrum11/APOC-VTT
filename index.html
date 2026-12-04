@@ -12681,7 +12681,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-0602";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-0633";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -23840,13 +23840,36 @@ body.apoc-tabs254 .apoc-track{display:none!important}
     if (!t || !t.id) return;
     var r = rec254();
     if (r.locks[t.id]) return;
-    drag = { el: t, id: t.id, pid: e.pointerId, x: e.clientX, y: e.clientY, on: false, from: t.dataset.tabEdge || edgeOf(r, t.id) };
+    drag = { el: t, id: t.id, pid: e.pointerId, x: e.clientX, y: e.clientY, on: false, from: t.dataset.tabEdge || edgeOf(r, t.id), lastX: e.clientX, lastY: e.clientY, cand: null };
   }, true);
   function edgeFor(x, y){
     var dL = x, dR = window.innerWidth - x, dT = y, dB = window.innerHeight - y;
     var m = Math.min(dL, dR, dT, dB);
     if (m > 72) return null;
     return m === dL ? "L" : m === dR ? "R" : m === dT ? "T" : "B";
+  }
+  /* APOC-V328: cross-rail intent — edgeFor's 72 px band alone made a
+     natural cross-rail drag (released in the interior) degenerate to
+     an in-rail reorder. The candidate edge comes from the drag's own
+     direction: dominant displacement axis past a 48 px intent floor,
+     activated once the pointer has crossed the viewport midline
+     during this drag (press point on the far side, pointer now past
+     it) or entered the candidate's own 72 px band, then latched so
+     border jitter cannot oscillate the chip between tracks. A
+     different candidate replaces the latch only by becoming active
+     itself. A chip that starts and stays on one side of the midline
+     never activates the edge it merely points at, so along-rail
+     reorders in the top half cannot flip to the top rail. */
+  function candidateEdge(d, x, y){
+    var dx = x - d.x, dy = y - d.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 48) return d.cand;
+    var cand = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "R" : "L") : (dy > 0 ? "B" : "T");
+    var crossed = cand === "R" ? (d.x < window.innerWidth / 2 && x > window.innerWidth / 2)
+      : cand === "L" ? (d.x > window.innerWidth / 2 && x < window.innerWidth / 2)
+      : cand === "B" ? (d.y < window.innerHeight / 2 && y > window.innerHeight / 2)
+      : (d.y > window.innerHeight / 2 && y < window.innerHeight / 2);
+    if (crossed || edgeFor(x, y) === cand) d.cand = cand;
+    return d.cand;
   }
   function insertInto(track, el, x, y){
     var horiz = track.dataset.edge === "T" || track.dataset.edge === "B";
@@ -23890,17 +23913,38 @@ body.apoc-tabs254 .apoc-track{display:none!important}
     }
     if (e.cancelable) e.preventDefault();
     e.stopImmediatePropagation();
+    drag.lastX = e.clientX; drag.lastY = e.clientY;
     var ef = edgeFor(e.clientX, e.clientY);
     var cur = drag.el.parentElement;
-    var target = ef ? trackEl(ef) : (cur && cur.dataset && cur.dataset.edge ? cur : trackEl(drag.from));
+    var curEdge = cur && cur.dataset ? cur.dataset.edge : null;
+    var cand = candidateEdge(drag, e.clientX, e.clientY);
+    /* an active intent candidate outranks the band (a corner on the
+       way across must not flip the chip to a third edge); with no
+       candidate the 72 px band rules exactly as before, and with
+       neither the chip stays in its current rail */
+    var targetEdge = (cand && cand !== curEdge) ? cand : ef ? ef : curEdge;
+    var target = targetEdge ? trackEl(targetEdge) : (cur && cur.dataset && cur.dataset.edge ? cur : trackEl(drag.from));
     if (target) insertInto(target, drag.el, e.clientX, e.clientY);
-    if (ef) drag.el.dataset.tabEdge = ef;
+    var parEdge = drag.el.parentElement && drag.el.parentElement.dataset ? drag.el.parentElement.dataset.edge : null;
+    if (parEdge) drag.el.dataset.tabEdge = parEdge;
   }, true);
   function endDrag(){
     if (!drag) return;
     var d = drag; drag = null;
     if (!d.on) return;
     d.el.classList.remove("apoc-tab-drag");
+    /* APOC-V328: drop-time resolution — a fast flick may deliver no
+       move event inside the target band; resolve the latched intent
+       once here, from the last known pointer position, BEFORE the
+       click dispatches, so the touched-set below names both edges
+       and the existing rebuild/save persists the transfer. */
+    if (d.cand) {
+      var curE = d.el.parentElement && d.el.parentElement.dataset ? d.el.parentElement.dataset.edge : null;
+      if (curE && d.cand !== curE) {
+        insertInto(trackEl(d.cand), d.el, d.lastX, d.lastY);
+        d.el.dataset.tabEdge = d.cand;
+      }
+    }
     suppress = { el: d.el, until: Date.now() + 800 };
     var r = rec254();
     var touched = {};
