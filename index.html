@@ -6283,7 +6283,8 @@ setInterval(loadSharedEntries, 60000);
     tokenForm.scrollIntoView({ behavior: "smooth", block: "center" });
   }
   $("addTokenBtn").addEventListener("click", () => {
-    const p = toXY(map.getCenter());
+    const pc = toXY(map.getCenter());
+    const p = { x: Math.max(2, Math.min(98, pc.x)), y: Math.max(2, Math.min(98, pc.y)) };   /* APOC-V321: clamp the spawn into the map art (2..98, the drop clamp's own margin) — a view centre off the art spawned the token off-map (round-2 audit C §1: x = -3.99%); a centre on the art spawns exactly at centre as before */
     const tk = { id: newId(), name: "New token", x: p.x, y: p.y, size: 1, color: "amber", hp: null, maxHp: null, img: "", status: [], entryId: "", gm: $("drawLayerSel").value === "gm" };     tokens.push(tk);
     drawTokens();
     openTokenEditor({ mode: "new", tk });
@@ -6296,7 +6297,7 @@ setInterval(loadSharedEntries, 60000);
   function libPlace(patch){
     const c = toXY(map.getCenter());
     const off = (tokens.length % 5) * 1.5;
-    const tk = Object.assign({ id: newId(), name: "Token", x: Math.min(98, c.x + off), y: Math.min(98, c.y + off), size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "", gm: $("drawLayerSel").value === "gm" }, patch);
+    const tk = Object.assign({ id: newId(), name: "Token", x: Math.max(2, Math.min(98, c.x + off)), y: Math.max(2, Math.min(98, c.y + off)), size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "", gm: $("drawLayerSel").value === "gm" }, patch);   /* APOC-V321: lower clamp added — the upper 98 clamp was already here; an off-art centre no longer spawns off-map */
     const custom = $("libName").value.trim();
     if (custom) tk.name = custom;
     tokens.push(tk);
@@ -9959,7 +9960,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     if (b.dataset.img) patch.img = b.dataset.img;
     const custom = $("libName").value.trim();
     if (custom) patch.name = custom;
-    const tk = Object.assign({ id: newId(), name: "Token", x: p.x, y: p.y, size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "" }, patch);
+    const tk = Object.assign({ id: newId(), name: "Token", x: Math.max(2, Math.min(98, p.x)), y: Math.max(2, Math.min(98, p.y)), size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "" }, patch);   /* APOC-V321: a library drag-out dropped on the container margin off the art clamps onto the art, same 2..98 margin */
     tokens.push(tk);
     saveTokens().then(ok => { drawTokens(); tokenStatusEl.textContent = ok ? `"${tk.name}" placed — drag it into place.` : "That token didn't save — try again."; if (!ok) loadTokens(true); });
   });
@@ -12553,7 +12554,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-03-1723";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-03-1845";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -13330,7 +13331,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     } else {
       var c = toXY(map.getCenter());
       var off = (tokens.length % 5) * 1.5;
-      tk = { id: newId(), name: m.name, x: Math.min(98, c.x + off), y: Math.min(98, c.y + off), size: 1, color: "red", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "" };
+      tk = { id: newId(), name: m.name, x: Math.max(2, Math.min(98, c.x + off)), y: Math.max(2, Math.min(98, c.y + off)), size: 1, color: "red", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "" };   /* APOC-V321: lower clamp added, as in libPlace */
     }
     var sz = SIZE_TOKENS[String(m.typeLine || "").split(" ")[0]];
     if (sz) tk.size = sz;
@@ -13582,7 +13583,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     } else {
       var c = toXY(map.getCenter());
       var off = (tokens.length % 5) * 1.5;
-      tk = { id: newId(), name: n.name, x: Math.min(98, c.x + off), y: Math.min(98, c.y + off), size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "" };
+      tk = { id: newId(), name: n.name, x: Math.max(2, Math.min(98, c.x + off)), y: Math.max(2, Math.min(98, c.y + off)), size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "" };   /* APOC-V321: lower clamp added, as in libPlace */
     }
     if (n.path) tk.img = pub(n.path);
     tokens.push(tk);
@@ -16863,7 +16864,7 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     } catch(e){ say("Placement failed: " + (e && e.message || e)); }
   }
   function placeToken(patch, p, label){
-    var tk = Object.assign({ id: newId(), name: "Token", x: p.x, y: p.y, size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "", gm: $("drawLayerSel") && $("drawLayerSel").value === "gm" }, patch);
+    var tk = Object.assign({ id: newId(), name: "Token", x: Math.max(2, Math.min(98, p.x)), y: Math.max(2, Math.min(98, p.y)), size: 1, color: "amber", hp: null, maxHp: null, img: "", sym: "", status: [], entryId: "", gm: $("drawLayerSel") && $("drawLayerSel").value === "gm" }, patch);   /* APOC-V321: tap-to-place hands this the view centre (centre()), which is off the art whenever the view is panned past an edge — clamp onto the art, same 2..98 margin */
     tokens.push(tk);
     saveTokens().then(function(ok){
       drawTokens();
@@ -16916,15 +16917,21 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     placeTile(b, centre());
   });
     function dropPoint(cx, cy){
+    /* APOC-V321 (v3.21, 2026-12-03): the old formula computed a percentage
+       of the map CONTAINER (plus a phantom centring term), but placeTile
+       stores art percentages — at any view that is not an exact container
+       fit the placed piece landed hundreds to thousands of px from the
+       drop point (round-2 audit B §3, re-convicted in probe473 on the
+       v3.20 bytes at both viewports). Convert through Leaflet's own pair
+       (containerPointToLatLng -> toXY), the same conversion the token /
+       stamp library drag-out has always used; the 2..98 clamp is the
+       old formula's own edge clamp, kept. */
     var mapEl = document.getElementById("apocMap");
-    if (!mapEl) return { x: 50, y: 50 };
+    if (!mapEl || !window.map || !window.L) return { x: 50, y: 50 };
     var r = mapEl.getBoundingClientRect();
-    if (document.fullscreenElement === mapEl && r.width > 0) {
-      return { x: Math.max(2, Math.min(98, (cx - r.left) / r.width * 100)), y: Math.max(2, Math.min(98, (cy - r.top) / r.height * 100)) };
-    }
-    var x = (cx - (window.innerWidth - r.width) / 2 - r.left) / r.width * 100;
-    var y = (cy - (window.innerHeight - r.height) / 2 - r.top) / r.height * 100;
-    return { x: Math.max(2, Math.min(98, x)), y: Math.max(2, Math.min(98, y)) };
+    var ll = map.containerPointToLatLng(L.point(cx - r.left, cy - r.top));
+    var p = toXY(ll);
+    return { x: Math.max(2, Math.min(98, p.x)), y: Math.max(2, Math.min(98, p.y)) };
   }
   catsEl.addEventListener("pointerdown", function(e){
     var t = e.target && e.target.closest ? e.target.closest(".ar-tile") : null;
@@ -17400,8 +17407,12 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
         window.removeEventListener("pointerup", up, true);
         if (ghost) ghost.remove();
         if (moved) {
+          /* APOC-V321: same fix as dropPoint — container-% is not art-%;
+             convert through Leaflet's own pair (see the assets block). */
           var mapEl = $("apocMap"); var r = mapEl.getBoundingClientRect();
-          var px = Math.max(2, Math.min(98, (ev.clientX - r.left) / r.width * 100)), py = Math.max(2, Math.min(98, (ev.clientY - r.top) / r.height * 100));
+          var llS = window.map.containerPointToLatLng(window.L.point(ev.clientX - r.left, ev.clientY - r.top));
+          var pS = window.toXY(llS);
+          var px = Math.max(2, Math.min(98, pS.x)), py = Math.max(2, Math.min(98, pS.y));
           placeStamp({ type: "stamp", x: px, y: py, size: 2, rot: 0, img: b.dataset.img, ...arLayerPatch(), steam: 1, name: b.dataset.name }, b.dataset.name);
         }
       }
@@ -22223,9 +22234,13 @@ return module.exports; })();</script>
   }
   function centrePct2(){ try { var c = window.toXY(window.map.getCenter()); return { x: c.x, y: c.y }; } catch(e){ return { x: 50, y: 50 }; } }
   function dropPoint2(cx, cy){
-    var mapEl = $("apocMap"); if (!mapEl) return { x: 50, y: 50 };
+    /* APOC-V321: same fix as dropPoint — container-% is not art-%;
+       convert through Leaflet's own pair (see the assets block). */
+    var mapEl = $("apocMap"); if (!mapEl || !window.map || !window.L) return { x: 50, y: 50 };
     var r = mapEl.getBoundingClientRect();
-    return { x: Math.max(2, Math.min(98, (cx - r.left) / r.width * 100)), y: Math.max(2, Math.min(98, (cy - r.top) / r.height * 100)) };
+    var ll = window.map.containerPointToLatLng(window.L.point(cx - r.left, cy - r.top));
+    var p = window.toXY(ll);
+    return { x: Math.max(2, Math.min(98, p.x)), y: Math.max(2, Math.min(98, p.y)) };
   }
   function buildNewArt(){
     var catsEl = $("assetCats");
@@ -22344,6 +22359,23 @@ select,input[type="text"],input[type="number"]{background:#0d1017;color:#eef2fb;
   function projecting(){ return document.body.classList.contains("displaying"); }
   var group = [];
   window.__apocGroup = function(){ return group.slice(); };
+  /* APOC-V321 (v3.21, 2026-12-03): a map switch retires the group. Its
+     members were picked on the map they belong to; on the v3.20 bytes a
+     5-member Faerûn group survived a switch to another map and back,
+     still "picked" where none of its members exist (round-2 audit D
+     §5). switchMap writes the new id into #mapSelect on every route
+     (switcher, repo, drop-a-map, the 60 s active-map poll), so watching
+     that value covers them all: on any change the group is cleared to
+     exactly the Clear button's end state (setGroup([]) — chip off,
+     marks refreshed). Within one map nothing changes. */
+  var grpMapSeen321 = (function(){ var s = $("mapSelect"); return s ? s.value : null; })();
+  function grpClearOnSwitch321(){
+    var s = $("mapSelect"); if (!s) return;
+    if (grpMapSeen321 === null) { grpMapSeen321 = s.value; return; }
+    if (s.value !== grpMapSeen321) { grpMapSeen321 = s.value; if (group.length) setGroup([]); }
+  }
+  (function(){ var s = $("mapSelect"); if (s) s.addEventListener("change", grpClearOnSwitch321); })();
+  setInterval(grpClearOnSwitch321, 500);
   /* APOC-V318: the contextmenu guard for the right-drag sweep (in
      bind(), below). Registered at IIFE scope so it stands early in
      the document's capture order. It eats exactly ONE contextmenu —
