@@ -1180,6 +1180,8 @@ body.map-expanded .stage-row{display:contents}
         <select id="drawLayerSel">
           <option value="shared">Shared</option>
           <option value="gm">GM only</option>
+          <option value="fg">Foreground</option>
+          <option value="map">Map</option>
         </select>
       </div>
       <div class="field" style="flex:0 1 auto" id="tplShapeField" hidden>
@@ -6789,8 +6791,8 @@ setInterval(loadSharedEntries, 60000);
     ensureLayerDefs();
     const sel = $("drawLayerSel");
     const cur = sel.value;
-    sel.innerHTML = ["shared", "gm", "fg"].map(id => `<option value="${id}">${LAYER_NAMES[id]}</option>`).join("");
-    sel.value = ["shared", "gm", "fg"].includes(cur) ? cur : "shared";
+    sel.innerHTML = ["shared", "gm", "fg", "map"].map(id => `<option value="${id}">${LAYER_NAMES[id]}</option>`).join("");
+    sel.value = ["shared", "gm", "fg", "map"].includes(cur) ? cur : "shared";
     const chip = id => { const l = drawLayerDef(id); return `<span class="layer-chip">${LAYER_NAMES[id]} <button type="button" class="chip-eye" data-layer="${id}" aria-pressed="${!l.hidden}" title="Show or hide the ${LAYER_NAMES[id]} for the whole table">${l.hidden ? "hidden" : "shown"}</button></span>`; };
     const lightChip = () => { const lh = !!((window.__apocLightLayer && window.__apocLightLayer.hidden())); return `<span class="layer-chip">${LAYER_NAMES.light} <button type="button" class="chip-eye" data-layer="light" aria-pressed="${!lh}" title="Show or hide the Light layer for the whole table">${lh ? "hidden" : "shown"}</button></span>`; };
     $("drawLayerChips").innerHTML = chip("map") + chip("gm") + chip("shared") + chip("fg") + lightChip();     $("drawLayerChips").querySelectorAll(".chip-eye").forEach(b => b.addEventListener("click", async () => {
@@ -12551,7 +12553,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-03-1500";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-03-1723";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -13640,8 +13642,14 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     var s = mk("div", "ctl-set"); s.id = "set-" + name; s.hidden = true;
     row.appendChild(s); sets[name] = s;
     if (name === "generate") {
-            var gb = $("genBtn"), gs = $("genStatus");
-      if (gb) { gb.classList.add("ctl-tab"); bar.appendChild(gb); tabs[name] = gb; }
+            var gs = $("genStatus");
+      /* APOC-V320 (v3.20, 2026-12-03): the Generate set gets its own tab chip like every other set — genBtn itself stays inside the set as its Generate action (its click listener runs generation), so the set can be opened, configured, and fired from inside. */
+      var gb = mk("button", "ctl-tab", LABELS[name]);
+      gb.type = "button"; gb.id = "genTab";
+      gb.setAttribute("aria-expanded", "false");
+      var gc = mk("span", "ctl-caret", "\u25be"); gb.appendChild(gc);
+      bar.appendChild(gb); tabs[name] = gb;
+      gb.addEventListener("click", function () { var opening = sets[name].hidden; openSet(opening ? name : null); if (opening) { var gn = $("genNest"); if (gn && !gn.classList.contains("open")) { gn.classList.add("open"); var hd = gn.querySelector(":scope > .nest-head"); if (hd) hd.setAttribute("aria-expanded", "true"); } } });
             if (gmBtn) bar.appendChild(gmBtn);
       if (gs) bar.appendChild(gs);       if (gmStatus) bar.appendChild(gmStatus);
       return;
@@ -19929,7 +19937,23 @@ body select option,body select optgroup{background:#101216;color:#f5f5f5}
 body.displaying .leaflet-control-container{display:block !important}
 body.displaying .leaflet-control-container .leaflet-control{display:none !important}
 body.displaying .leaflet-control-container .leaflet-control.init-strip{display:block !important}
+/* APOC-V320 (v3.20, 2026-12-03): the strip is reparented to <body> on display copies (script below) — fixed at the map's top-right corner, above the map; [hidden] still hides it when no combat runs. */
+body.displaying #initStrip{position:fixed;top:10px;right:10px;z-index:2000}
 </style>
+<script>
+/* APOC-V320 (v3.20, 2026-12-03): on the TV/display copy the initiative strip lived inside .leaflet-control-container, whose box tree body.displaying removes — the strip had content and display:block but a 0x0 rect. Move the strip element itself to <body> (display copies only); renderInit keeps writing to it by id, and every other Leaflet control stays hidden exactly as before. Normal mode is untouched. */
+(function(){
+  "use strict";
+  if (!document.body || !document.body.classList.contains("displaying")) return;
+  var n = 0;
+  var iv = setInterval(function(){
+    n++;
+    var s = document.getElementById("initStrip");
+    if (s) { if (s.parentElement !== document.body) document.body.appendChild(s); clearInterval(iv); }
+    else if (n > 120) clearInterval(iv);
+  }, 250);
+})();
+</script>
 <script>
 (function(){
   "use strict";
@@ -22851,7 +22875,7 @@ body.apoc-side251 #phBarStrip{display:none!important}
   function mqD(){ return window.matchMedia("(min-width: 821px)").matches; }
   function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
 
-  var LEFT = ["mapTab","genBtn","gmBtn","toolsTab","fogTab","lightTab","drawTab","layersTab","diceTab","grpHead"];
+  var LEFT = ["mapTab","gmBtn","toolsTab","fogTab","lightTab","drawTab","layersTab","diceTab","grpHead"];
   var RIGHT = ["screen2OpenBtn","screen2SendBtn","screen2MirrorBtn","pushTvBtn","tvDm1Btn","tvDm2Btn","ambBtn","libTab253","arLockBtn"];
   var ALL = LEFT.concat(RIGHT);
   /* gmBtn + pushTvBtn keep their btn-roam class as a DO-NOT-TOUCH
@@ -23214,7 +23238,7 @@ body.apoc-side251 #phBarStrip{display:none!important}
   document.addEventListener("click", function(e){
     var b = e.target && e.target.closest ? e.target.closest("button") : null;
     if (!b) return;
-    if (["mapTab","toolsTab","fogTab","lightTab","drawTab","layersTab","diceTab","addMarkerBtn","addPlaceBtn"].indexOf(b.id) >= 0 && isOpen()) closeLib();
+    if (["mapTab","toolsTab","fogTab","lightTab","drawTab","layersTab","diceTab","genTab","addMarkerBtn","addPlaceBtn"].indexOf(b.id) >= 0 && isOpen()) closeLib();
   }, true);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot253);
   else boot253();
@@ -23325,7 +23349,7 @@ body.apoc-tabs254 .apoc-track{display:none!important}
      nests them there). Same migration as V260: their ids drop out of
      any saved tabs254 at the next apply(). */
   var HOME = { mapTab:"L", gmBtn:"L",
-    toolsTab:"L", fogTab:"L", lightTab:"L", drawTab:"L", layersTab:"L", diceTab:"L", grpHead:"L", pinsTab:"L",
+    toolsTab:"L", fogTab:"L", lightTab:"L", drawTab:"L", layersTab:"L", diceTab:"L", grpHead:"L", pinsTab:"L", genTab:"L",
     ambBtn:"R", libTab253:"R",
     dmLockBtn:"DM", dmResetTextBtn:"DM", dmExitBtn:"DM" };
   var TABS = Object.keys(HOME);
