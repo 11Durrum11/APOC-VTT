@@ -5572,7 +5572,23 @@ setInterval(loadSharedEntries, 60000);
     for (const e of trayShelved303) if (e.mapId !== currentMapId) add(e.mapId, e.store, e.rec);
     for (const mk of markers) add(currentMapId, "markers", mk);
     if (currentMapId !== "faerun") for (const p of trayPlacesNow303()) add(currentMapId, "places", p);
-    for (const e of trayShelved303) if (e.mapId === currentMapId) add(e.mapId, e.store, e.rec);
+    /* APOC-V332 (v3.32, land349): for the CURRENT map the live
+       markers/places arrays above are AUTHORITATIVE over the
+       trayShelved303 loader cache — a cached entry whose live record
+       exists is added only if the LIVE record is shelved, and a
+       cached entry with no live record is never listed (the loader
+       re-seeds the cache on its next pass). Before this, the cached
+       copy overwrote the live one by triple, so a pin unshelved by a
+       local write stayed DISPLAYED in the tray until loadTrayAll303
+       finished its next full pass (repeat-audit-b §6.1: present at
+       +1.8 s, gone by +5.8 s), and a local shelve could likewise be
+       masked. Pure display derivation — no writes, no store ops. */
+    for (const e of trayShelved303) {
+      if (e.mapId !== currentMapId) continue;
+      const live = e.store === "places" ? trayPlacesNow303().find(x => x.id === e.rec.id) : markers.find(x => x.id === e.rec.id);
+      if (!live || !live.tray) continue;
+      add(e.mapId, e.store, live);
+    }
     const rank = new Map(idx.map((m, i) => [m.id, i]));
     return [...byTriple.values()].sort((a, b) => (rank.has(a.mapId) ? rank.get(a.mapId) : 999) - (rank.has(b.mapId) ? rank.get(b.mapId) : 999));
   }
@@ -5632,17 +5648,35 @@ setInterval(loadSharedEntries, 60000);
      other write is a keyed merge against the HOME store. When the
      home IS the current map, the in-memory record is patched too
      and the board redraws at once. */
+  /* APOC-V332 (v3.32, land349): trayCacheSync349 — after a LOCAL
+     shelve/unshelve/move write completes, bring the tray loader's
+     cache (trayShelved303) into line with the write from the
+     already-loaded state, so the renderPinsTray() that follows the
+     write (directly, or via draw()) shows the result at once
+     instead of when loadTrayAll303's next full pass lands. Pure
+     in-memory cache bookkeeping: zero Store ops, zero wire writes,
+     no store-shape change; the periodic/guarded loader refresh
+     stays and re-seeds the cache from the store as before. */
+  function trayCacheSync349(entry, shelved){
+    if (!entry || !entry.rec || !entry.rec.id) return;
+    const i = trayShelved303.findIndex(e => e.mapId === entry.mapId && e.store === entry.store && e.rec.id === entry.rec.id);
+    if (shelved) {
+      const e2 = { mapId: entry.mapId, mapName: entry.mapName || entry.mapId, store: entry.store, rec: entry.rec };
+      if (i >= 0) trayShelved303[i] = e2; else trayShelved303.push(e2);
+    } else if (i >= 0) trayShelved303.splice(i, 1);
+  }
   async function shelveEntry303(entry){
     if (entry.store === "places") {
       const ok = await placePatchKey(trayPlacesKey303(entry.mapId), entry.rec.id, { tray: true });
       if (ok) {
         entry.rec.tray = true;
+        trayCacheSync349(entry, true);   /* APOC-V332: cache follows the completed write at once */
         if (entry.mapId === currentMapId) {
           const p = trayPlacesNow303().find(x => x.id === entry.rec.id);
           if (p) p.tray = true;
           drawPlaces();
           try { draw(); } catch (e) {}
-        }
+        } else if (typeof renderPinsTray === "function") renderPinsTray();
       }
       loadTrayAll303(true);
       return ok;
@@ -5652,6 +5686,7 @@ setInterval(loadSharedEntries, 60000);
       mk.tray = true;
       pinPatch(mk, ["tray"]);
       const ok = await saveMarkers();
+      if (ok) trayCacheSync349(entry, true);   /* APOC-V332 */
       draw();
       if (typeof renderPinsTray === "function") renderPinsTray();
       loadTrayAll303(true);
@@ -5659,7 +5694,7 @@ setInterval(loadSharedEntries, 60000);
       return ok;
     }
     const ok = await markerPatchKey303(trayMarkersKey303(entry.mapId), entry.rec.id, { tray: true });
-    if (ok) entry.rec.tray = true;
+    if (ok) { entry.rec.tray = true; trayCacheSync349(entry, true); if (typeof renderPinsTray === "function") renderPinsTray(); }   /* APOC-V332 */
     loadTrayAll303(true);
     return ok;
   }
@@ -5670,6 +5705,7 @@ setInterval(loadSharedEntries, 60000);
       const ok = await placePatchKey(trayPlacesKey303(entry.mapId), entry.rec.id, { tray: false });
       if (ok) {
         entry.rec.tray = false;
+        trayCacheSync349(entry, false);   /* APOC-V332: cache follows the completed write at once */
         if (entry.mapId === currentMapId) {
           const p = trayPlacesNow303().find(x => x.id === entry.rec.id);
           if (p) p.tray = false;
@@ -5688,6 +5724,7 @@ setInterval(loadSharedEntries, 60000);
       mk.tray = false;
       pinPatch(mk, ["tray"]);
       const ok = await saveMarkers();
+      if (ok) trayCacheSync349(entry, false);   /* APOC-V332 */
       draw();
       if (typeof renderPinsTray === "function") renderPinsTray();
       loadTrayAll303(true);
@@ -5696,7 +5733,7 @@ setInterval(loadSharedEntries, 60000);
       return true;
     }
     const ok = await markerPatchKey303(trayMarkersKey303(entry.mapId), entry.rec.id, { tray: false });
-    if (ok) entry.rec.tray = false;
+    if (ok) { entry.rec.tray = false; trayCacheSync349(entry, false); }   /* APOC-V332 */
     loadTrayAll303(true);
     if (typeof renderPinsTray === "function") renderPinsTray();
     if (!ok) { fail(); return false; }
@@ -5859,6 +5896,7 @@ setInterval(loadSharedEntries, 60000);
       return false;
     }
     window.__apoc312Moves.push({ id: rec.id, srcMap, srcStore, dstMap, dstStore, translated, refused: null, x: nx, y: ny });
+    trayCacheSync349(entry, false);   /* APOC-V332: the moved pin's home cache entry leaves with the completed move, so the render below is immediate */
     if (dstStore === "places" && dstMap === currentMapId) {
       try { places = storeClone323(Store.list(dstKey)); placeShadow = storeClone323(places); } catch (e) {}
       drawPlaces();
@@ -12904,7 +12942,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-0900";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1020";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
