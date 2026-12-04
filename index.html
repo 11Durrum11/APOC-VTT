@@ -12667,7 +12667,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-03-2008";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-03-2034";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -21453,17 +21453,28 @@ return module.exports; })();</script>
   }
   function projecting(){ return document.body.classList.contains("displaying"); }
 
-    function hitStamp(p){
+    /* APOC-V324 (v3.24, 2026-12-03): NEAREST-CENTRE HIT-TEST. This
+     function returned the FIRST stamp (in reverse array order) whose
+     generous radius contained the press point, so in a crowd the
+     stamp picked was whichever neighbour sat latest in the array —
+     a press on a stamp's own centre added a NEIGHBOUR to the group
+     (round-2 audit D1, reproduced 2/2 + analytically). The candidate
+     set and radius are UNCHANGED; among the candidates the NEAREST
+     centre now wins (exact ties keep the later, topmost stamp). */
+  function hitStamp(p){
     if (!window.vttDraw || !window.vttDraw.items) return null;
     var items = window.vttDraw.items();
+    var best = null, bestD = Infinity;
         for (var i = items.length - 1; i >= 0; i--) {
       var it = items[i];
       if (it.type !== "stamp") continue;
       var lay = it.layer || (it.gm ? "gm" : "shared");
       if (it.gm && !gmOn()) continue;
-      var r = Math.max(1.8, Math.max(it.fw || 0, it.fh || 0, it.size || 1) * 5 * 0.62);             if (Math.hypot(p.x - it.x, p.y - it.y) < r) return it;
+      var r = Math.max(1.8, Math.max(it.fw || 0, it.fh || 0, it.size || 1) * 5 * 0.62);
+      var d = Math.hypot(p.x - it.x, p.y - it.y);
+      if (d < r && d < bestD) { best = it; bestD = d; }
     }
-    return null;
+    return best;
   }
   function toolArmed(){
     try {
@@ -22620,16 +22631,24 @@ select,input[type="text"],input[type="number"]{background:#0d1017;color:#eef2fb;
     if (i >= 0) group.splice(i, 1); else group.push(liveOf(it));
     refreshChip();
   }
+  /* APOC-V324 (v3.24, 2026-12-03): NEAREST-CENTRE HIT-TEST — the
+     Group Grab copy of the fix described at the stamp-drag copy
+     above: same candidate set and radius, nearest centre wins, so
+     Ctrl+click and the 550 ms long-press toggle the stamp actually
+     pressed instead of a later-in-array neighbour. */
   function hitStamp(p){
     if (!window.vttDraw || !window.vttDraw.items) return null;
     var items = window.vttDraw.items();
+    var best = null, bestD = Infinity;
     for (var i = items.length - 1; i >= 0; i--) {
       var it = items[i];
       if (it.type !== "stamp") continue;
       if (it.gm && !gmOn()) continue;
-      var r = Math.max(1.8, Math.max(it.fw || 0, it.fh || 0, it.size || 1) * 5 * 0.62);       if (Math.hypot(p.x - it.x, p.y - it.y) < r) return it;
+      var r = Math.max(1.8, Math.max(it.fw || 0, it.fh || 0, it.size || 1) * 5 * 0.62);
+      var d = Math.hypot(p.x - it.x, p.y - it.y);
+      if (d < r && d < bestD) { best = it; bestD = d; }
     }
-    return null;
+    return best;
   }
   function toolArmed(){
     try {
