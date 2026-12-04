@@ -10922,8 +10922,9 @@ function propArtURL(key, rot){
 }
 const LIB_HEX_KEYS = ["amber", "red", "blue", "green", "violet", "grey", "gold"];
 
-function genLayout(typeKey, cols, rows, seed){
+async function genLayout(typeKey, cols, rows, seed){
   const rng = mulberry32(seed);
+  const slice = genSlicer();
   const def = GEN_TYPES[typeKey] || GEN_TYPES.dungeon;
   const grid = Array.from({ length: rows }, () => new Array(cols).fill(0));   const roomAt = Array.from({ length: rows }, () => new Array(cols).fill(-1));
   const rooms = [];
@@ -10937,13 +10938,14 @@ function genLayout(typeKey, cols, rows, seed){
       const dx = (x + 0.5 - cx) / rx, dy = (y + 0.5 - cy) / ry;
       if (dx * dx + dy * dy <= 1) clearing.add(x + "," + y);
     }
-    return finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, { clearing, noWalls: true });
+    return await finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, { clearing, noWalls: true });
   }
 
   if (typeKey === "cave") {
     let g = Array.from({ length: rows }, (_, y) => Array.from({ length: cols }, (_, x) =>
       (x === 0 || y === 0 || x === cols - 1 || y === rows - 1) ? 0 : (rng() < 0.45 ? 0 : 1)));
     for (let it = 0; it < 4; it++) {
+      { const yv = slice(); if (yv) await yv; }
       const n = g.map(row => row.slice());
       for (let y = 1; y < rows - 1; y++) for (let x = 1; x < cols - 1; x++) {
         let wall = 0;
@@ -10955,6 +10957,7 @@ function genLayout(typeKey, cols, rows, seed){
         const seen = Array.from({ length: rows }, () => new Array(cols).fill(false));
     let best = [];
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      { const yv = slice(); if (yv) await yv; }
       if (!g[y][x] || seen[y][x]) continue;
       const comp = [], q = [[x, y]]; seen[y][x] = true;
       while (q.length) { const [qx, qy] = q.pop(); comp.push([qx, qy]);
@@ -10964,7 +10967,7 @@ function genLayout(typeKey, cols, rows, seed){
     }
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) grid[y][x] = 0;
     for (const [x, y] of best) grid[y][x] = 1;
-    return finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, {});
+    return await finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, {});
   }
 
   if (typeKey === "prison") {
@@ -10979,13 +10982,14 @@ function genLayout(typeKey, cols, rows, seed){
         for (let y = topY; y < topY + cellH; y++) for (let xx = x; xx < x + cellW; xx++) { grid[y][xx] = 1; roomAt[y][xx] = rooms.length - 1; }
       }
     }
-    return finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, { prison: true });
+    return await finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, { prison: true });
   }
 
     const target = ri(def.rooms[0], def.rooms[1]);
   let attempts = 0;
   while (rooms.length < target && attempts < 300) {
     attempts++;
+    { const yv = slice(); if (yv) await yv; }
     const w = ri(def.roomW[0], def.roomW[1]), h = ri(def.roomH[0], def.roomH[1]);
     const x = ri(1, cols - w - 1), y = ri(1, rows - h - 1);
     let ok = true;
@@ -11004,6 +11008,7 @@ function genLayout(typeKey, cols, rows, seed){
     const centers = rooms.map(r => [r.x + Math.floor(r.w / 2), r.y + Math.floor(r.h / 2)]);
   const order = centers.map((_, i) => i).sort((a, b) => centers[a][0] - centers[b][0]);
   for (let k = 1; k < order.length; k++) {
+    { const yv = slice(); if (yv) await yv; }
     let [x, y] = centers[order[k - 1]];
     const [tx, ty] = centers[order[k]];
     const carve = (cx, cy) => { if (grid[cy][cx] === 0) grid[cy][cx] = 2; };
@@ -11012,10 +11017,11 @@ function genLayout(typeKey, cols, rows, seed){
     const legV = () => { while (y !== ty) { carve(x, y); y += Math.sign(ty - y); } carve(x, y); };
     if (horizFirst) { legH(); legV(); } else { legV(); legH(); }
   }
-  return finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, {});
+  return await finish(typeKey, cols, rows, grid, roomAt, rooms, new Set(), rng, {});
 }
 
-function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
+async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
+  const slice = genSlicer();
   const isFloor = (x, y) => x >= 0 && y >= 0 && x < cols && y < rows && grid[y][x] > 0;
   const inRoom = (x, y) => x >= 0 && y >= 0 && x < cols && y < rows && roomAt[y][x] >= 0;
     const edgeKey = (x1, y1, x2, y2) => [x1, y1, x2, y2].join(",");
@@ -11025,6 +11031,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
   const dirs = { E: [1, 0], W: [-1, 0], S: [0, 1], N: [0, -1] };
   const roomDoorCount = new Map();
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    { const yv = slice(); if (yv) await yv; }
     if (!inRoom(x, y)) continue;
     const rid = roomAt[y][x];
     for (const d of Object.keys(dirs)) {
@@ -11040,6 +11047,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     }
   }
     for (let i = 0; i < rooms.length; i++) {
+    { const yv = slice(); if (yv) await yv; }
     if ((roomDoorCount.get(i) || 0) > 0) continue;
     const r = rooms[i];
     outer: for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) {
@@ -11060,6 +11068,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
   }
     const wallUnit = new Set();
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    { const yv = slice(); if (yv) await yv; }
     if (!isFloor(x, y)) continue;
     for (const d of Object.keys(dirs)) {
       const [dx, dy] = dirs[d];
@@ -11072,6 +11081,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     const segs = [];
   const used = new Set();
   for (const k of wallUnit) {
+    { const yv = slice(); if (yv) await yv; }
     if (used.has(k)) continue;
     const [x1, y1, x2, y2] = k.split(",").map(Number);
     let ex = x2, ey = y2;
@@ -11099,7 +11109,86 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
   const genKey = id => `vtt_gen_${id}`;
   const genStatusEl = $("genStatus");
 
-  function placeProps(L, typeKey, cols, rows, rng){
+  /* APOC-V323: time-sliced generation. genSlicer() hands back null while
+     the current slice still has time, or a promise that yields to the
+     event loop (input, paint, timers run) once ~40 ms have passed.
+     Yielding never touches the seeded RNG streams or the order of the
+     work, so a fixed seed produces exactly what the synchronous path
+     produced — the generation just breathes between chunks. */
+  const genYield = () => new Promise(r => setTimeout(r, 0));
+  function genSlicer(){
+    let last = performance.now();
+    return () => {
+      if (performance.now() - last < 40) return null;
+      return genYield().then(() => { last = performance.now(); });
+    };
+  }
+
+  /* APOC-V323: the floor paint's JS is fast, but rasterising + PNG-encoding
+     a full floor canvas happens lazily at readback (toBlob) and, under
+     software rendering, blocks the main thread for seconds in one task.
+     So the paint runs in a throwaway Worker on an OffscreenCanvas: the
+     worker is built from THIS page's own paint functions (serialised with
+     Function.prototype.toString — no second copy of the paint code to
+     drift), it consumes the same seeded RNG streams in the same order,
+     and it posts the finished PNG blob back. Any failure (no Worker /
+     OffscreenCanvas, worker error, timeout) rejects and runGeneration
+     falls back to the in-page paint exactly as before. */
+  function paintBlobViaWorker(L, typeKey, themeKey, cols, rows, seed, extra){
+    return new Promise((resolve, reject) => {
+      let url = null, wk = null, timer = null;
+      const cleanup = () => { if (timer) clearTimeout(timer); if (wk) try { wk.terminate(); } catch (e) {} if (url) try { URL.revokeObjectURL(url); } catch (e) {} };
+      try {
+        if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") throw new Error("worker paint unavailable");
+        const art = Object.keys(PROP_ART).map(k => { let f = PROP_ART[k].toString(); if (f.startsWith(k + "(")) f = "function " + f.slice(k.length); return JSON.stringify(k) + ": " + f; }).join(",\n");
+        const src = [
+          "const document = { createElement: function(){ return new OffscreenCanvas(2, 2); } };",
+          "const GEN_THEMES = " + JSON.stringify(GEN_THEMES) + ";",
+          "const GEN_PX = " + GEN_PX + ";",
+          "const mulberry32 = " + mulberry32.toString() + ";",
+          "const paSeed = " + paSeed.toString() + ";",
+          "const paRR = " + paRR.toString() + ";",
+          "const paShade = " + paShade.toString() + ";",
+          "const paWood = " + paWood.toString() + ";",
+          "const paFlame = " + paFlame.toString() + ";",
+          "const PROP_ART = {\n" + art + "\n};",
+          "const mgHash = " + mgHash.toString() + ";",
+          "const mgNoise = " + mgNoise.toString() + ";",
+          "const mgFbm = " + mgFbm.toString() + ";",
+          "const mgCellShade = " + mgCellShade.toString() + ";",
+          "const mgFloorCell = " + mgFloorCell.toString() + ";",
+          "const genYield = " + genYield.toString() + ";",
+          "const genSlicer = " + genSlicer.toString() + ";",
+          "const paintFloor = " + paintFloor.toString() + ";",
+          "self.onmessage = async function(e){",
+          "  const d = e.data;",
+          "  try {",
+          "    const L = d.L; L.clearing = d.clearingArr ? new Set(d.clearingArr) : null;",
+          "    const cv = await paintFloor(L, d.typeKey, d.themeKey, d.cols, d.rows, d.seed, { lights: d.lights, decor: d.decor, onProgress: function(f){ self.postMessage({ t: 'p', f: f }); } });",
+          "    const blob = await cv.convertToBlob({ type: 'image/png' });",
+          "    self.postMessage({ t: 'done', blob: blob });",
+          "  } catch (err) { self.postMessage({ t: 'err', msg: String(err && err.message || err) }); }",
+          "};"
+        ].join("\n");
+        url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+        wk = new Worker(url);
+        timer = setTimeout(() => { cleanup(); reject(new Error("worker paint timed out")); }, 180000);
+        wk.onmessage = e => {
+          const m = e.data || {};
+          if (m.t === "p") { if (extra.onProgress) extra.onProgress(Math.min(m.f, 1) * 0.95); }
+          else if (m.t === "done") { cleanup(); resolve(m.blob); }
+          else if (m.t === "err") { cleanup(); reject(new Error(m.msg || "worker paint failed")); }
+        };
+        wk.onerror = () => { cleanup(); reject(new Error("worker paint error")); };
+        wk.postMessage({ typeKey, themeKey, cols, rows, seed, lights: extra.lights || [], decor: extra.decor || [],
+          clearingArr: L.clearing ? [...L.clearing] : null,
+          L: { grid: L.grid, roomAt: L.roomAt, walls: L.walls, doors: L.doors } });
+      } catch (e) { cleanup(); reject(e); }
+    });
+  }
+
+  async function placeProps(L, typeKey, cols, rows, rng){
+    const slice = genSlicer();
     const props = [];
     const placed = [];
     const occupied = new Set();
@@ -11303,6 +11392,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
       const cl = L.clearing || new Set();
       const inClear = (x, y) => cl.has(x + "," + y);
       for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+        { const yv = slice(); if (yv) await yv; }
         if (inClear(x, y)) continue;
         if (rng() < 0.30) tryPut("tree", [[x, y]]);
         else if (rng() < 0.10) tryPut("bush", [[x, y]]);
@@ -11315,14 +11405,14 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
       let cr = 0; for (const k of shuffle([...cl])) { if (cr >= 1) break; if (tryPut("cart", [k.split(",").map(Number)])) cr++; }
     } else if (typeKey === "cave") {
       const floors = [];
-      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) if (L.grid[y][x]) floors.push([x, y]);
+      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) { { const yv = slice(); if (yv) await yv; } if (L.grid[y][x]) floors.push([x, y]); }
       shuffle(floors);
       let rocks = 0; for (const c2 of floors) { if (rocks >= 9) break; if (tryPut("rock", [c2])) rocks++; }
       let rub = 0; for (const c2 of floors) { if (rub >= 5) break; if (tryPut("rubble", [c2])) rub++; }
       tryPut("brazier", floors.slice(0, 40)); tryPut("brazier", floors.slice(40, 80));
       if (rng() < 0.6) tryPut("chest", floors.slice(-40));
     } else {
-      for (const r of L.rooms) furnRoom(r);
+      for (const r of L.rooms) { { const yv = slice(); if (yv) await yv; } furnRoom(r); }
     }
     return props;
   }
@@ -11441,28 +11531,31 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     g.globalAlpha = 1;
   }
 
-  function paintFloor(L, typeKey, themeKey, cols, rows, seed, extra){
+  async function paintFloor(L, typeKey, themeKey, cols, rows, seed, extra){
     extra = extra || {};
     const th = GEN_THEMES[themeKey] || GEN_THEMES.stone;
     const rng = mulberry32(seed ^ 0x9e3779b9);
+    const slice = genSlicer();
     const P = GEN_PX;
     const cv = document.createElement("canvas");
     cv.width = cols * P; cv.height = rows * P;
     const g = cv.getContext("2d");
         g.fillStyle = th.void; g.fillRect(0, 0, cv.width, cv.height);
     for (let i = 0; i < cols * rows / 3; i++) {
+      { const yv = slice(); if (yv) await yv; }
       g.fillStyle = `rgba(255,255,255,${0.012 + rng() * 0.02})`;
       g.beginPath(); g.arc(rng() * cv.width, rng() * cv.height, 14 + rng() * 42, 0, 7); g.fill();
     }
     for (let i = 0; i < cols * rows * 5; i++) {
+      { const yv = slice(); if (yv) await yv; }
       g.fillStyle = `rgba(255,255,255,${0.02 + rng() * 0.03})`;
       g.fillRect(rng() * cv.width, rng() * cv.height, 2.4, 2.4);
     }
-        for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+        for (let y = 0; y < rows; y++) { for (let x = 0; x < cols; x++) {
       if (!L.grid[y][x]) continue;
       mgFloorCell(g, th, x, y, P, rng, L, seed);
-    }
-        for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    } if (extra.onProgress) extra.onProgress(0.1 + 0.45 * (y + 1) / rows); const yv = slice(); if (yv) await yv; }
+        for (let y = 0; y < rows; y++) { for (let x = 0; x < cols; x++) {
       if (!L.grid[y][x]) continue;
       const px = x * P, py = y * P, hsh = mgHash(x, y, seed ^ 0x77c1);
       if (hsh < .16) {         g.fillStyle = `rgba(12,9,6,${.06 + rng() * .08})`;
@@ -11475,8 +11568,9 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
       }
       if (hsh > .45 && hsh < .52) {         for (let i = 0; i < 4; i++) { g.fillStyle = `rgba(20,16,12,${.12 + rng() * .12})`; g.fillRect(px + rng() * P, py + rng() * P, 2.5 + rng() * 4, 2 + rng() * 3); }
       }
-    }
+    } if (extra.onProgress) extra.onProgress(0.55 + 0.25 * (y + 1) / rows); const yv = slice(); if (yv) await yv; }
         for (const dcr of (extra.decor || [])) {
+      { const yv = slice(); if (yv) await yv; }
       if (!PROP_ART[dcr.prop]) continue;
       g.save();
       g.translate((dcr.x + dcr.fw / 2) * P, (dcr.y + dcr.fh / 2) * P);
@@ -11486,6 +11580,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
       g.restore();
     }
         for (const lt of (extra.lights || [])) {
+      { const yv = slice(); if (yv) await yv; }
       const cx = lt.x / 100 * cv.width, cy = lt.y / 100 * cv.height;
       const rad = Math.max(1.2, (lt.dim || 10) / 5) * P * .8;
       const grad = g.createRadialGradient(cx, cy, rad * .08, cx, cy, rad);
@@ -11508,6 +11603,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
             g.strokeStyle = th.wall; g.lineWidth = P * .155;
       g.beginPath(); for (const s of L.walls) { g.moveTo(s.a[0] * P, s.a[1] * P); g.lineTo(s.b[0] * P, s.b[1] * P); } g.stroke();
             for (const s of L.walls) {
+        { const yv = slice(); if (yv) await yv; }
         const sx = s.a[0] * P, sy = s.a[1] * P, ex2 = s.b[0] * P, ey2 = s.b[1] * P;
         const segLen = Math.hypot(ex2 - sx, ey2 - sy), nF = Math.floor(segLen / 26);
         for (let i = 0; i < nF; i++) { const t = rng(), ox = (rng() - .5) * P * .09, oy = (rng() - .5) * P * .09; g.fillStyle = `rgba(0,0,0,${.05 + rng() * .1})`; g.fillRect(sx + (ex2 - sx) * t + ox, sy + (ey2 - sy) * t + oy, 3 + rng() * 6, 2 + rng() * 3); }
@@ -11518,6 +11614,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
             for (const v of verts) { const [vx, vy] = v.split(",").map(Number); g.fillStyle = th.wall; g.beginPath(); g.arc(vx * P, vy * P, P * .085, 0, 7); g.fill(); g.fillStyle = th.cap; g.beginPath(); g.arc(vx * P, vy * P, P * .032, 0, 7); g.fill(); }
     }
         for (const d of (L.doors || [])) {
+      { const yv = slice(); if (yv) await yv; }
       const ax = d.a[0] * P, ay = d.a[1] * P, bx = d.b[0] * P, by = d.b[1] * P;
       const horiz = d.a[1] === d.b[1];
             g.strokeStyle = "rgba(0,0,0,.4)"; g.lineWidth = 3; g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
@@ -11533,6 +11630,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
       for (const t of [.3, .7]) { const ix = ax + (ex - ax) * t, iy = ay + (ey - ay) * t; g.beginPath(); g.moveTo(ix - Math.sin(ang) * 6, iy + Math.cos(ang) * 6); g.lineTo(ix + Math.sin(ang) * 6, iy - Math.cos(ang) * 6); g.stroke(); }
       g.fillStyle = "#c9a227"; g.beginPath(); g.arc(ax + (ex - ax) * .86, ay + (ey - ay) * .86, 3.4, 0, 7); g.fill();
     }
+        if (extra.onProgress) extra.onProgress(1);
         g.fillStyle = th.tint; g.fillRect(0, 0, cv.width, cv.height);
     const vg = g.createRadialGradient(cv.width / 2, cv.height / 2, Math.min(cv.width, cv.height) * .42, cv.width / 2, cv.height / 2, Math.max(cv.width, cv.height) * .78);
     vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.2)");
@@ -11549,20 +11647,28 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     const typeKey = opts.type, themeKey = opts.theme, sizeKey = opts.size;
     const [cols, rows] = GEN_SIZES[sizeKey] || GEN_SIZES.medium;
     const seed = opts.seed;
-    const L = genLayout(typeKey, cols, rows, seed);
+    const L = await genLayout(typeKey, cols, rows, seed);
+    if (opts.onProgress) opts.onProgress(0.12);
     if (!L.walls.length && typeKey !== "forest" && !L.rooms.length && typeKey !== "cave") throw new Error("layout came up empty");
     const rng = mulberry32(seed ^ 0x51ab);
-    const props = placeProps(L, typeKey, cols, rows, rng);
+    const props = await placeProps(L, typeKey, cols, rows, rng);
+    if (opts.onProgress) opts.onProgress(0.2);
     const lights = placeLights(L, typeKey, cols, rows, props);
     const wallH = typeKey === "cave" ? 8 : 10;
     const walls = [
       ...L.walls.map(s => ({ id: newId(), kind: "wall", a: [s.a[0] / cols * 100, s.a[1] / rows * 100], b: [s.b[0] / cols * 100, s.b[1] / rows * 100], h: wallH })),
       ...L.doors.map(s => ({ id: newId(), kind: "door", a: [s.a[0] / cols * 100, s.a[1] / rows * 100], b: [s.b[0] / cols * 100, s.b[1] / rows * 100], open: false, h: 7 }))
     ];
-    const cv = paintFloor(L, typeKey, themeKey, cols, rows, seed, { lights, decor: props.filter(p => p.floorDecor) });
-    const blob = await new Promise(res => cv.toBlob(res, "image/png"));
+    const paintProg = opts.onProgress ? (f => opts.onProgress(0.2 + 0.8 * f)) : null;
+    let blob = null;
+    try { blob = await paintBlobViaWorker(L, typeKey, themeKey, cols, rows, seed, { lights, decor: props.filter(p => p.floorDecor), onProgress: paintProg }); }
+    catch (e) { blob = null; }
+    if (!blob) {
+      const cv = await paintFloor(L, typeKey, themeKey, cols, rows, seed, { lights, decor: props.filter(p => p.floorDecor), onProgress: paintProg });
+      blob = await new Promise(res => cv.toBlob(res, "image/png"));
+    }
     if (!blob) throw new Error("floor render failed");
-    const w = cv.width, h = cv.height;
+    const w = cols * GEN_PX, h = rows * GEN_PX;
     const id = opts.id || ("gen-" + Date.now().toString(36));
     const name = opts.name || `${(GEN_TYPES[typeKey] || {}).label || "Generated"} — ${(GEN_THEMES[themeKey] || {}).label || ""} ${cols}×${rows}`;
     const path = `vtt-maps/${id}.png`;
@@ -11608,9 +11714,12 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
       }
       if (MAPS[id]) MAPS[id].img = dropPublicUrl(path) + "?t=" + Date.now();
     }
+    await genYield();
     switchMap(id);
     await saveActiveMap();
-    loadDraw(true); loadLighting(true);
+    loadDraw(true);
+    await genYield();
+    loadLighting(true);
     return { id, name, shared, regOk, walls: walls.length, doors: L.doors.length, lights: lights.length, props: stampItems.length, rooms: L.rooms.length };
   }
 
@@ -11623,8 +11732,10 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     const btn = $("genBtn"); btn.disabled = true;
     genStatusEl.textContent = "Generating…";
     try {
+      let lastPct = -1;
       const r = await runGeneration({ type: $("genType").value, theme: $("genTheme").value, size: $("genSize").value,
-        notes: $("genNotes").value.trim(), seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000) });
+        notes: $("genNotes").value.trim(), seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000),
+        onProgress: f => { const pct = Math.floor(f * 100); if (pct !== lastPct) { lastPct = pct; genStatusEl.textContent = "Generating… " + pct + "%"; } } });
       genStatusEl.textContent = `"${r.name}" generated and loaded: ${r.rooms} rooms, ${r.walls} wall/door segments (${r.doors} doors), ${r.props} props, ${r.lights} lights — dynamic lighting is on for it.${r.shared ? "" : " (Floor image lives on this device only — the shared upload didn't go through.)"}${r.regOk === false ? " (The Maps repository save didn't go through — the map works here, but may not list for everybody yet.)" : ""}`;
       { const oldB = document.getElementById("genWalk3dBtn"); if (oldB) oldB.remove();
         const gb = document.createElement("button"); gb.type = "button"; gb.className = "btn"; gb.id = "genWalk3dBtn"; gb.textContent = "Walk it in 3D"; gb.style.marginLeft = "8px";
@@ -11643,8 +11754,10 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
     const btn = $("genRerollBtn"); btn.disabled = true;
     genStatusEl.textContent = "Re-rolling the layout…";
     try {
+      let lastPct = -1;
       const r = await runGeneration({ id: currentMapId, name: curName, type: gd.type, theme: gd.theme, size: gd.size || "medium",
-        notes: gd.notes || "", seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000) });
+        notes: gd.notes || "", seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000),
+        onProgress: f => { const pct = Math.floor(f * 100); if (pct !== lastPct) { lastPct = pct; genStatusEl.textContent = "Re-rolling the layout… " + pct + "%"; } } });
       genStatusEl.textContent = `Re-rolled "${r.name}": ${r.rooms} rooms, ${r.walls} wall/door segments (${r.doors} doors), ${r.props} props, ${r.lights} lights.`;
     } catch (e) { genStatusEl.textContent = "Re-roll failed: " + (e && e.message || e); }
     btn.disabled = false;
@@ -12554,7 +12667,7 @@ function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, extra){
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-03-1939";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-03-2008";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
