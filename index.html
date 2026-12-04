@@ -12681,7 +12681,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-03-2229";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-0602";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -21533,7 +21533,11 @@ return module.exports; })();</script>
      through vttDraw.reorder exactly as before; a machine cancel
      restores the start point and saves nothing; a long-press
      landing mid-drag (the group toggle) cancels the drag, as the
-     old touch path's lpAt guard did. */
+     old touch path's lpAt guard did. APOC-V327 supersedes that
+     last clause for the ADD case: a touch hold that grouped the
+     stamp CONVERTS the session to a group drag instead of
+     cancelling (see the onMove guard below); the cancel stands
+     for every other long-press outcome. */
   function bindAssetDrag(){
     if (!window.map || !window.map.on || bindAssetDrag.done) return;
     if (!window.PointerMachine313) return;
@@ -21552,11 +21556,30 @@ return module.exports; })();</script>
       var it = hit, last = p0, fresh = true, moved = false;
       var orig = { x: it.x, y: it.y };
       var lpAt = window.__apocLpFired || 0;
+      var conv = null;   /* APOC-V327: drag-after-hold conversion verbs (Group Grab bridge), set on the first post-hold move when this press's hold ADDED the stamp to the group */
       return {
         key: "stamp-drag",
         canDrag: function(){ return true; },
         onMove: function(sess){
-          if (window.__apocLpFired && lpAt !== window.__apocLpFired) { window.PointerMachine313.cancelActive("longpress"); return; }
+          if (window.__apocLpFired && lpAt !== window.__apocLpFired) {
+            /* APOC-V327 (v3.27, 2026-12-03): DRAG-AFTER-HOLD — a touch
+               hold that ADDED this stamp to the Group Grab group no
+               longer cancels the press: the session CONVERTS to a
+               group drag (verbs built by the Group Grab bridge through
+               the group-grab factory's own code path) and this same
+               press drags the group. The session, capture, downT and
+               mapRestore are untouched, so every machine cancel path
+               funnels through onCancel below to the group restore.
+               A hold that did NOT leave the stamp grouped (the bridge
+               returns null) keeps the long-standing cancel. Touch only:
+               the timer never fires for mouse, so mouse is untouched. */
+            if (!conv) {
+              var c = null;
+              if (sess && sess.ptype === "touch" && window.__apocGroupConvert) { try { c = window.__apocGroupConvert(it, sess.lx, sess.ly); } catch (err) {} }
+              if (c) conv = c; else { window.PointerMachine313.cancelActive("longpress"); return; }
+            }
+          }
+          if (conv) { conv.onMove(sess); return; }
           var p = window.toXY(window.map.mouseEventToLatLng({ clientX: sess.lx, clientY: sess.ly }));
           var dx = p.x - last.x, dy = p.y - last.y;
           if (fresh) { fresh = false; last = p; return; }
@@ -21568,8 +21591,8 @@ return module.exports; })();</script>
             if (window.vttDraw && window.vttDraw.render) window.vttDraw.render();
           }
         },
-        onDrop: function(){ if (moved && window.vttDraw && window.vttDraw.reorder) window.vttDraw.reorder(it, 1); },
-        onCancel: function(){ it.x = orig.x; it.y = orig.y; if (window.vttDraw && window.vttDraw.render) window.vttDraw.render(); }
+        onDrop: function(){ if (conv) { conv.onDrop(); return; } if (moved && window.vttDraw && window.vttDraw.reorder) window.vttDraw.reorder(it, 1); },
+        onCancel: function(){ if (conv) { conv.onCancel(); return; } it.x = orig.x; it.y = orig.y; if (window.vttDraw && window.vttDraw.render) window.vttDraw.render(); }
       };
     });
   }
@@ -22782,22 +22805,22 @@ select,input[type="text"],input[type="number"]{background:#0d1017;color:#eef2fb;
        the old endAll did; a machine cancel (Esc / right press /
        pointercancel / blur) restores every member's start point
        and saves nothing. Marquee selection above is untouched. */
-    if (window.PointerMachine313) window.PointerMachine313.registerSurface(function(e){
-      if (projecting() || toolArmed()) return null;
-      if (e.ctrlKey || e.metaKey) return null;
-      if (e.pointerType === "mouse" && typeof e.button === "number" && e.button !== 0) return null;
-      if (window.__apocLpFired && Date.now() - window.__apocLpFired < 900) return null;
-      if (!window.toXY || !window.map || !window.map.mouseEventToLatLng) return null;
-      if (e.target && e.target.closest && e.target.closest(".leaflet-marker-icon")) return null;
-      var p0 = window.toXY(window.map.mouseEventToLatLng(e));
-      var hit = hitStamp(p0);
-      if (!hit || !inGroup(hit)) return null;
+    /* APOC-V327 (v3.27, 2026-12-03): ONE group-drag verb builder.
+       The "group-grab" factory and the drag-after-hold conversion
+       bridge (__apocGroupConvert, below) both build their verbs
+       here, so a converted press IS a group drag — same members /
+       orig snapshot, same fresh-anchor first move, same 1.5%-step
+       and group-bounds clamps, same reorder-per-stamp + one
+       saveTokens drop, same full restore on cancel. p0 anchors the
+       drag: the press point for a fresh claim, the finger's current
+       point for a conversion (positions at conversion == positions
+       at press, since any move past 10 px would have cleared the
+       long-press timer and any move within it never reached a verb). */
+    function buildGroupDrag(p0){
       var members = group.map(liveOf);
       var orig = members.map(function(it){ return { it: it, x: it.x, y: it.y }; });
       var last = p0, fresh = true, moved = false;
       return {
-        key: "group-grab",
-        canDrag: function(){ return true; },
         onMove: function(sess){
           var p = window.toXY(window.map.mouseEventToLatLng({ clientX: sess.lx, clientY: sess.ly }));
           var dx = p.x - last.x, dy = p.y - last.y;
@@ -22815,6 +22838,50 @@ select,input[type="text"],input[type="number"]{background:#0d1017;color:#eef2fb;
         },
         onDrop: function(){ if (!moved) return; var hasTok = false; members.forEach(function(it){ if (isTok(it)) { hasTok = true; return; } if (window.vttDraw && window.vttDraw.reorder) window.vttDraw.reorder(it, 1); }); if (hasTok && window.saveTokens) window.saveTokens(); },   /* APOC-V318: stamps save through the reorder path as always; token members save in ONE saveTokens */
         onCancel: function(){ orig.forEach(function(o){ o.it.x = o.x; o.it.y = o.y; syncMember(o.it); }); if (window.vttDraw && window.vttDraw.render) window.vttDraw.render(); refreshChip(); }
+      };
+    }
+    /* APOC-V327: the conversion bridge the "stamp-drag" surface
+       calls on its first post-hold move. Returns real group-drag
+       verbs when the hold left the pressed stamp IN the group (the
+       add case), anchored at the finger's current point; returns
+       null when it did not (the remove case — that press stays
+       consumed by the toggle and the caller keeps its cancel). */
+    window.__apocGroupConvert = function(hit, lx, ly){
+      if (!hit || !inGroup(hit)) return null;
+      if (!window.toXY || !window.map || !window.map.mouseEventToLatLng) return null;
+      var p = null;
+      try { p = window.toXY(window.map.mouseEventToLatLng({ clientX: lx, clientY: ly })); } catch (e) {}
+      if (!p) return null;
+      return buildGroupDrag(p);
+    };
+    if (window.PointerMachine313) window.PointerMachine313.registerSurface(function(e){
+      if (projecting() || toolArmed()) return null;
+      if (e.ctrlKey || e.metaKey) return null;
+      if (e.pointerType === "mouse" && typeof e.button === "number" && e.button !== 0) return null;
+      if (window.__apocLpFired && Date.now() - window.__apocLpFired < 900) return null;
+      if (!window.toXY || !window.map || !window.map.mouseEventToLatLng) return null;
+      if (e.target && e.target.closest && e.target.closest(".leaflet-marker-icon")) return null;
+      var p0 = window.toXY(window.map.mouseEventToLatLng(e));
+      var hit = hitStamp(p0);
+      if (!hit || !inGroup(hit)) return null;
+      var verbs = buildGroupDrag(p0);
+      var lpAt = window.__apocLpFired || 0;   /* APOC-V327: at-claim long-press snapshot, mirrored from "stamp-drag" */
+      return {
+        key: "group-grab",
+        canDrag: function(){ return true; },
+        onMove: function(sess){
+          /* APOC-V327: a long-press landing during THIS press (a
+             touch hold on a grouped stamp toggles it OUT of the
+             group) consumes the press: cancel with the group
+             restore and no save, instead of dragging the claim-time
+             member snapshot — which still contains the just-removed
+             stamp. Touch-gated; the timer never fires for mouse, so
+             mouse group drags are untouched. */
+          if (sess && sess.ptype === "touch" && window.__apocLpFired && lpAt !== window.__apocLpFired) { window.PointerMachine313.cancelActive("longpress"); return; }
+          verbs.onMove(sess);
+        },
+        onDrop: verbs.onDrop,
+        onCancel: verbs.onCancel
       };
     });
 
