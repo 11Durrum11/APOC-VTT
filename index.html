@@ -4166,7 +4166,28 @@ setInterval(loadSharedEntries, 60000);
   const storeCache323 = new Map();   /* key -> array of records (the cache; per-record identity is by id) */
   const storeValueCache323 = new Map();  /* APOC-V307: key -> cloned whole-row VALUE for object rows (settings, fog, light, words, draw, active) */
   const storeQueues323 = new Map();  /* key -> promise tail of that collection's serialized write queue */
-  const storeStats323 = { writes: 0, byKey: {}, ingests: 0, ingestChanges: 0 };
+  const storeStats323 = { writes: 0, byKey: {}, ingests: 0, ingestChanges: 0,
+    /* APOC-V330 (v3.30): OP-TYPE ACCOUNTING, at the two levels the
+       tray-move contract actually lives on, kept in separate fields
+       so neither is ever read as the other. (1) STORE-OP LEVEL —
+       `ops` / `opsByKey`: the changes storeWriteJob323 applied, by
+       kind (del / put [= a {record} change] / patch), totalled and
+       per key. This is the level the APOC-V312 move contract is
+       written at: a cross-map move issues exactly one del and one
+       put, and that is what these counters record. (2) WIRE LEVEL —
+       `wireUpserts` / `wireUpsertsByKey`: the UPSERTs that job
+       actually sent (every Store op on a collection funnels into
+       one whole-row UPSERT of the merged array — a del is a logical
+       delete applied onto the freshest row, never a REST DELETE;
+       records are array elements, not rows, so no record-level
+       DELETE exists). `wireDeletes` / `wireDeletesByKey` count the
+       only real wire DELETEs, whole-row removals via removeRow.
+       `writes` / `byKey` above remain the all-jobs wire tally.
+       Tallies land only on a successful UPSERT, exactly where
+       `writes` increments, so a failed job counts at neither level.
+       Bookkeeping only: no payload, shape or outcome changes. */
+    ops: { del: 0, put: 0, patch: 0 }, opsByKey: {},
+    wireUpserts: 0, wireUpsertsByKey: {}, wireDeletes: 0, wireDeletesByKey: {} };
   /* APOC-V307: which row field carries the record array for a key
      (null = the row value IS the record, a whole-value row). Used
      only by the whole-row verbs to keep the right cache fed. */
@@ -4251,7 +4272,9 @@ setInterval(loadSharedEntries, 60000);
       const arr = (data && data.value && Array.isArray(data.value[fld])) ? data.value[fld].slice() : [];
       const idx = new Map();
       arr.forEach((m, i) => { if (m && m.id && !idx.has(m.id)) idx.set(m.id, i); });
+      const jobOps330 = { del: 0, put: 0, patch: 0 };   /* APOC-V330: this job's Store-op tally, committed to storeStats323.ops only if the UPSERT lands */
       for (const [id, ch] of changes) {
+        if (ch.del) jobOps330.del++; else if (ch.record) jobOps330.put++; else jobOps330.patch++;
         if (ch.del) {
           if (idx.has(id)) { arr[idx.get(id)] = null; idx.delete(id); }
           else if (ch.canon !== undefined) { const ci = arr.findIndex(r => r && !r.id && markersCanonEq(r, ch.canon)); if (ci >= 0) arr[ci] = null; }
@@ -4273,6 +4296,14 @@ setInterval(loadSharedEntries, 60000);
       if (error) return false;
       storeStats323.writes++;
       storeStats323.byKey[key] = (storeStats323.byKey[key] || 0) + 1;
+      /* APOC-V330: commit this job's two-level accounting — the
+         Store ops it applied (ops/opsByKey) and the one wire UPSERT
+         they funnelled into (wireUpserts/wireUpsertsByKey). */
+      storeStats323.ops.del += jobOps330.del; storeStats323.ops.put += jobOps330.put; storeStats323.ops.patch += jobOps330.patch;
+      const ok330 = storeStats323.opsByKey[key] || (storeStats323.opsByKey[key] = { del: 0, put: 0, patch: 0 });
+      ok330.del += jobOps330.del; ok330.put += jobOps330.put; ok330.patch += jobOps330.patch;
+      storeStats323.wireUpserts++;
+      storeStats323.wireUpsertsByKey[key] = (storeStats323.wireUpsertsByKey[key] || 0) + 1;
       Store.ingest(key, merged);
       return true;
     } catch (e) { return false; }
@@ -4451,6 +4482,8 @@ setInterval(loadSharedEntries, 60000);
         try {
           const { error } = await db.from(SETTINGS_TABLE).delete().eq("key", key);
           if (error) return false;
+          storeStats323.wireDeletes++;   /* APOC-V330: wire-level accounting — a whole-row DELETE actually sent */
+          storeStats323.wireDeletesByKey[key] = (storeStats323.wireDeletesByKey[key] || 0) + 1;
           storeCache323.delete(key);
           storeValueCache323.delete(key);
           return true;
@@ -5725,7 +5758,12 @@ setInterval(loadSharedEntries, 60000);
          through the Store's per-collection queues: Store.del on
          the home collection, then Store.put of the moved record
          into the target collection. No whole-row hand writes, no
-         other writes. If the put fails after the delete landed, a
+         other writes. (APOC-V330: that contract lives at this
+         Store-op level — on the REST wire each of the two ops is
+         one whole-row UPSERT out of storeWriteJob323, the del
+         included; there is no record-level wire DELETE, and the
+         op-type accounting in storeStats323.ops / .wireUpserts
+         records the two levels separately.) If the put fails after the delete landed, a
          failure-path-only rollback put returns the original record
          to its home store and the move reports failure — a pin is
          never silently lost.
@@ -12809,7 +12847,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-0721";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-0804";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
