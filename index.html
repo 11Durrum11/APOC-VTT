@@ -1023,6 +1023,8 @@ body.map-expanded .stage-row{display:contents}
       <button type="button" class="btn" id="fogHideBtn" aria-pressed="false">Hide area</button>
       <button type="button" class="btn" id="fogAllBtn">Reveal all (fog off)</button>
       <button type="button" class="btn" id="fogNoneBtn">Hide all</button>
+      <button type="button" class="btn" id="fogBrushBtn" aria-pressed="false">Brush</button>
+      <span class="field" style="flex:0 1 auto"><label for="fogBrush">Brush size</label><input id="fogBrush" type="range" min="0.5" max="5" step="0.5" value="1" style="width:110px"><span class="muted small" id="fogBrushVal">1 cell</span></span>
       <span class="field" style="flex:0 1 auto"><label for="fogOpacity">Fog darkness</label><input id="fogOpacity" type="range" min="0.75" max="1" step="0.01" value="0.93" style="width:110px"></span>
     </div>
     <div class="map-tools" id="lightControls" hidden>
@@ -6078,6 +6080,7 @@ setInterval(loadSharedEntries, 60000);
      applied in full; the ingestValue gate skips an unchanged row
      only when the viewed map's key is the applied one. */
   let settingsAppliedKey = null;
+  let fogBrushCells = 1;   /* APOC-V329: per-map fog brush size in cells (settings row fogBrush field) */
   async function loadVttSettings(quiet){
     const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", vttKey()).maybeSingle();
     if (error) return false;
@@ -6103,12 +6106,13 @@ setInterval(loadSharedEntries, 60000);
       { const wT = $("wordsToggle"); if (wT) wT.checked = wordsOn293; const cT = $("cartoucheToggle"); if (cT) cT.checked = cartoucheOn293; }
       try { apoc293InvalidateComposite(); apoc293SyncVis(); } catch(e) {}
       if (document.activeElement !== $("gridDark")) $("gridDark").value = gridDark;
+      { const fbIn = Number(data.value.fogBrush); fogBrushCells = (fbIn >= 0.5 && fbIn <= 5) ? fbIn : 1; syncFogBrush(); }   /* APOC-V329: per-map fog brush size follows the loaded settings row */
       syncGridSize295();   /* APOC-V295: size slider follows the loaded cell */
       if (document.activeElement !== $("scaleFeet")) $("scaleFeet").value = scaleInputVal();
       $("scaleUnit").value = scaleUnit;
       $("gridType").value = gridType;
       if (gridOn) drawGrid();
-    }
+    } else { fogBrushCells = 1; syncFogBrush(); }   /* APOC-V329: a map with no settings row yet carries the default brush size */
     return true;
   }
   async function saveVttSettings(){
@@ -6117,7 +6121,7 @@ setInterval(loadSharedEntries, 60000);
        function has always written), merged onto the freshest row
        inside the queue, so the wire never carries a partial row
        and a concurrent saver's other fields survive. */
-    return Store.mergeRow(vttKey(), { feetPerSquare, unit: scaleUnit, gridType, gridOn, rotation: mapRot, cell: gridCellOverride, gridOX, gridOY, gridDark, wordsOn: wordsOn293, cartoucheOn: cartoucheOn293 });
+    return Store.mergeRow(vttKey(), { feetPerSquare, unit: scaleUnit, gridType, gridOn, rotation: mapRot, cell: gridCellOverride, gridOX, gridOY, gridDark, wordsOn: wordsOn293, cartoucheOn: cartoucheOn293, fogBrush: fogBrushCells });
   }
   $("scaleFeet").addEventListener("change", async () => {
     const v = parseFloat($("scaleFeet").value);
@@ -6785,6 +6789,14 @@ setInterval(loadSharedEntries, 60000);
   const fogKey = () => currentMapId === "faerun" ? "vtt_fog" : `vtt_fog_${currentMapId}`;
   const drawKey = () => currentMapId === "faerun" ? "vtt_draw" : `vtt_draw_${currentMapId}`;
   let fogState = { enabled: false, revealed: [], opacity: 0.93, explored: null };
+  /* APOC-V329 (land346): fog brush — fogBrushCells is a per-map TOOL
+     setting carried in the SETTINGS row (fogBrush field), never in the
+     fog row; fogBrushOn is a session modifier on the armed Reveal/Hide
+     mode, not a third armed mode. Round entries in revealed[] carry
+     {x, y, w, h, o: 1} — bounding box in % coords plus the round flag;
+     x/y/w/h keep their exact rect meaning so older code degrades a
+     round entry to its bounding rect. */
+  let fogBrushOn = false, fogStroke = null, fogStrokeTries = 0;
   let drawItems = [];
   const drawStatusEl = $("drawStatus");
     const DEFAULT_DRAW_LAYERS = [{ id: "shared", name: "Player", gm: false, hidden: false }, { id: "gm", name: "DM", gm: true, hidden: false }, { id: "fg", name: "Foreground", gm: false, hidden: false }, { id: "map", name: "Map", gm: false, hidden: false, opacity: 1 }];   let drawLayers = DEFAULT_DRAW_LAYERS.map(l => ({ ...l }));
@@ -6947,9 +6959,31 @@ setInterval(loadSharedEntries, 60000);
      with a feathered edge; the GM reads the same picture lighter. The
      picture is one canvas overlay; rotated maps keep the older rect
      render. Explored memory persists inside the fog row. */
+  /* APOC-V329: round-entry geometry. fogRoundPoly emits a 16-gon in
+     map units for an o:1 entry (centre + per-axis radii from its
+     bounding box); fogInRound is the point-in-ellipse test in % space
+     (per-axis radii, so anisotropy is handled by construction);
+     fogRoundRing is the same ellipse as lat/lng points for the
+     rotated mask holes, GM outlines and stroke previews. */
+  function fogRoundPoly(r){
+    const cx = (r.x + r.w / 2) / 100 * MW, cy = (r.y + r.h / 2) / 100 * MH, rx = r.w / 2 / 100 * MW, ry = r.h / 2 / 100 * MH, pts = [];
+    for (let k = 0; k < 16; k++) { const a = Math.PI * 2 * k / 16; pts.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }); }
+    return pts;
+  }
+  function fogInRound(px, py, r){
+    const dx = (px - (r.x + r.w / 2)) / (r.w / 2 || 1e-9), dy = (py - (r.y + r.h / 2)) / (r.h / 2 || 1e-9);
+    return dx * dx + dy * dy <= 1;
+  }
+  function fogRoundRing(r){
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2, pts = [];
+    for (let k = 0; k < 16; k++) { const a = Math.PI * 2 * k / 16; pts.push(toLatLng(cx + r.w / 2 * Math.cos(a), cy + r.h / 2 * Math.sin(a))); }
+    return pts;
+  }
+  function fogEntryHit(px, py, r){ return r.o ? fogInRound(px, py, r) : (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h); }
   function fogVisiblePolys(){
     const polys = [];
     for (const r of fogState.revealed) {
+      if (r.o) { polys.push(fogRoundPoly(r)); continue; }
       const [ax, ay] = toUnits({ x: r.x, y: r.y }), [bx, by] = toUnits({ x: r.x + r.w, y: r.y + r.h });
       polys.push([{ x: ax, y: ay }, { x: bx, y: ay }, { x: bx, y: by }, { x: ax, y: by }]);
     }
@@ -6998,12 +7032,15 @@ setInterval(loadSharedEntries, 60000);
     if (!fogState.enabled) return;
     if (mapRot) {
       const holes = fogState.revealed.map(r => {
+        if (r.o) return fogRoundRing(r);
         const a = toLatLng(r.x, r.y), b = toLatLng(r.x + r.w, r.y + r.h);
         return [[a[0], a[1]], [a[0], b[1]], [b[0], b[1]], [b[0], a[1]]];
       });
       maskedShade(fogLayer, [[0, 0], [0, frameW()], [frameH(), frameW()], [frameH(), 0]], holes, effectiveGm() ? 0.45 : (fogState.opacity || 0.93), "apocFogMask");
-      if (effectiveGm()) for (const r of fogState.revealed)
+      if (effectiveGm()) for (const r of fogState.revealed) {
+        if (r.o) { fogLayer.addLayer(L.polygon(fogRoundRing(r), { pane: "layerGm", color: "#e8a33d", weight: 1, fill: false, interactive: false })); continue; }
         fogLayer.addLayer(L.rectangle([toLatLng(r.x, r.y), toLatLng(r.x + r.w, r.y + r.h)], { pane: "layerGm", color: "#e8a33d", weight: 1, fill: false, interactive: false }));
+      }
       return;
     }
     const gm = effectiveGm();
@@ -7057,16 +7094,33 @@ setInterval(loadSharedEntries, 60000);
     try { ctx.filter = "none"; } catch (e) {}
     ctx.globalCompositeOperation = "source-over";
     fogLayer.addLayer(L.imageOverlay(cv.toDataURL("image/png"), frameBounds(), { pane: "layerLight", interactive: false }));
-    if (gm) for (const r of fogState.revealed)
+    if (gm) for (const r of fogState.revealed) {
+      if (r.o) { fogLayer.addLayer(L.polygon(fogRoundRing(r), { pane: "layerGm", color: "#e8a33d", weight: 1, fill: false, interactive: false })); continue; }
       fogLayer.addLayer(L.rectangle([toLatLng(r.x, r.y), toLatLng(r.x + r.w, r.y + r.h)], { pane: "layerGm", color: "#e8a33d", weight: 1, fill: false, interactive: false }));
+    }
     window.__apocFogVisible = polys.length;
   }
   $("fogEnabled").addEventListener("change", async () => { fogState.enabled = $("fogEnabled").checked; await saveFog(); renderFog(); });
   $("fogAllBtn").addEventListener("click", async () => { fogState.enabled = false; $("fogEnabled").checked = false; await saveFog(); renderFog(); });
   $("fogNoneBtn").addEventListener("click", async () => { if (!confirm("Hide the whole map? Every revealed area is forgotten.")) return; fogState = { enabled: true, revealed: [], opacity: (typeof fogState.opacity === "number" ? fogState.opacity : 0.93), explored: null }; $("fogEnabled").checked = true; await saveFog(); renderFog(); });
   if ($("fogOpacity")) $("fogOpacity").addEventListener("input", async () => { fogState.opacity = Math.min(1, Math.max(0.75, parseFloat($("fogOpacity").value) || 0.93)); renderFog(); await saveFog(); });
+  /* APOC-V329: brush toggle (modifier flag, aria-pressed like the
+     Reveal/Hide mould) + brush-size slider in the gridSize mould:
+     "input" updates the live readout only, "change" persists through
+     the one settings writer. syncFogBrush is called from
+     loadVttSettings so the slider follows the per-map row. */
+  function syncFogBrush(){
+    const el = $("fogBrush"); if (!el) return;
+    if (document.activeElement !== el) el.value = fogBrushCells;
+    const v = $("fogBrushVal"); if (v) v.textContent = fogBrushCells + (fogBrushCells === 1 ? " cell" : " cells");
+  }
+  if ($("fogBrushBtn")) $("fogBrushBtn").addEventListener("click", () => { fogBrushOn = !fogBrushOn; $("fogBrushBtn").setAttribute("aria-pressed", String(fogBrushOn)); });
+  if ($("fogBrush")) {
+    $("fogBrush").addEventListener("input", () => { fogBrushCells = Math.min(5, Math.max(0.5, parseFloat($("fogBrush").value) || 1)); const v = $("fogBrushVal"); if (v) v.textContent = fogBrushCells + (fogBrushCells === 1 ? " cell" : " cells"); });
+    $("fogBrush").addEventListener("change", async () => { fogBrushCells = Math.min(5, Math.max(0.5, parseFloat($("fogBrush").value) || 1)); syncFogBrush(); await saveVttSettings(); });
+  }
   window.__apocFogReady = true;
-  window.__apocFogTest = { state: () => fogState, render: renderFog, visible: fogVisiblePolys };
+  window.__apocFogTest = { state: () => fogState, render: renderFog, visible: fogVisiblePolys, brush: () => ({ on: fogBrushOn, cells: fogBrushCells }) };
 
     async function loadDraw(quiet){
     const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", drawKey()).maybeSingle();
@@ -7313,9 +7367,61 @@ setInterval(loadSharedEntries, 60000);
   function rectFromDrag(a, b){
     return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
   }
+  /* APOC-V329: brush stroke machinery. A stamp is one round entry:
+     radius = fogBrushCells x cellNow() map units, converted PER AXIS
+     (w% via MW, h% via MH — percent space is anisotropic, so w% != h%
+     for a true circle on a non-square frame). Stamps land at most one
+     per radius of travel along the path, and a stamp whose centre
+     already lies inside an existing round entry (committed or in this
+     stroke) is skipped — together these cap whole-row growth on long
+     drags. State mutates only at mouseup, with exactly one saveFog. */
+  const fogR2 = v => Math.round(v * 100) / 100;
+  function fogStampAt(p){
+    const R = fogBrushCells * cellNow();
+    return { x: fogR2(p.x - R / MW * 100), y: fogR2(p.y - R / MH * 100), w: fogR2(2 * R / MW * 100), h: fogR2(2 * R / MH * 100), o: 1 };
+  }
+  function fogStampWanted(p){
+    /* The covered-centre skip is a REVEAL rule (don't restamp painted
+       ground). A hide stamp centred inside the very entry it must
+       remove is the normal hide case, so hide strokes skip only
+       against their own stamps. */
+    if (armedMode === "fog-reveal") for (const q of fogState.revealed) if (q.o && fogInRound(p.x, p.y, q)) return false;
+    if (fogStroke) for (const q of fogStroke) if (fogInRound(p.x, p.y, q)) return false;
+    return true;
+  }
+  function fogStrokePreview(){
+    previewLayer.clearLayers();
+    if (!fogStroke) return;
+    for (const q of fogStroke) previewLayer.addLayer(L.polygon(fogRoundRing(q), { color: "#e8a33d", weight: 1, dashArray: "5 5", fillColor: "#e8a33d", fillOpacity: 0.18, interactive: false }));
+  }
+  function fogBrushTryStamp(p, force){
+    if (!fogStroke) return;
+    fogStrokeTries++;
+    if (!force && fogStroke.length) {
+      const last = fogStroke[fogStroke.length - 1];
+      const d = Math.hypot((p.x - (last.x + last.w / 2)) / 100 * MW, (p.y - (last.y + last.h / 2)) / 100 * MH);
+      if (d < fogBrushCells * cellNow()) return;
+    }
+    if (!fogStampWanted(p)) return;
+    fogStroke.push(fogStampAt(p));
+  }
+  /* Brush-hide overlap: whole-entry removal, the standing hide
+     semantics — an entry is removed when a stamp's ellipse overlaps
+     it: ellipse test for round entries (centre-distance on summed
+     per-axis radii), closest-point-on-rect ellipse test for rects. */
+  function fogBrushHideHit(stamp, q){
+    const cx = stamp.x + stamp.w / 2, cy = stamp.y + stamp.h / 2;
+    if (q.o) {
+      const dx = (cx - (q.x + q.w / 2)) / ((stamp.w + q.w) / 2 || 1e-9), dy = (cy - (q.y + q.h / 2)) / ((stamp.h + q.h) / 2 || 1e-9);
+      return dx * dx + dy * dy <= 1;
+    }
+    const nx = Math.max(q.x, Math.min(cx, q.x + q.w)), ny = Math.max(q.y, Math.min(cy, q.y + q.h));
+    const dx = (nx - cx) / (stamp.w / 2 || 1e-9), dy = (ny - cy) / (stamp.h / 2 || 1e-9);
+    return dx * dx + dy * dy <= 1;
+  }
   map.on("mousedown", e => {
     if (isProjecting()) return;
-    if (armedMode === "fog-reveal" || armedMode === "fog-hide") { drawStart = toXY(e.latlng); return; }
+    if (armedMode === "fog-reveal" || armedMode === "fog-hide") { drawStart = toXY(e.latlng); if (fogBrushOn) { fogStroke = []; fogStrokeTries = 0; fogBrushTryStamp(drawStart, true); fogStrokePreview(); } return; }
     if (armedMode !== "draw") return;
     const tool = $("drawTool").value;
     const p = toXY(e.latlng);
@@ -7381,6 +7487,7 @@ setInterval(loadSharedEntries, 60000);
     const p = toXY(e.latlng);
     previewLayer.clearLayers();
     if (armedMode === "fog-reveal" || armedMode === "fog-hide") {
+      if (fogBrushOn && fogStroke) { fogBrushTryStamp(p, false); fogStrokePreview(); return; }
       const r = rectFromDrag(drawStart, p);
       previewLayer.addLayer(L.rectangle([toLatLng(r.x, r.y), toLatLng(r.x + r.w, r.y + r.h)], { color: "#e8a33d", weight: 1, dashArray: "5 5", fill: false, interactive: false }));
       return;
@@ -7413,6 +7520,22 @@ setInterval(loadSharedEntries, 60000);
     previewLayer.clearLayers();
     const p = toXY(e.latlng);
     if (armedMode === "fog-reveal" || armedMode === "fog-hide") {
+      if (fogBrushOn) {
+        const stroke = fogStroke, tries = fogStrokeTries;
+        fogStroke = null; fogStrokeTries = 0;
+        if (!stroke || !tries) return;
+        if (armedMode === "fog-reveal") {
+          for (const q of stroke) fogState.revealed.push(q);
+          if (!fogState.enabled) { fogState.enabled = true; $("fogEnabled").checked = true; }
+          const ok = await saveFog(); renderFog();
+          $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
+        } else {
+          fogState.revealed = fogState.revealed.filter(q => !stroke.some(st => fogBrushHideHit(st, q)));
+          const ok = await saveFog(); renderFog();
+          $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
+        }
+        return;
+      }
       const r = rectFromDrag(start, p);
       if (r.w < 0.2 || r.h < 0.2) return;
       if (armedMode === "fog-reveal") {
@@ -12108,7 +12231,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     if (tk.gm && !effectiveGm()) return false;
     if (!tdPlayerView()) return true;
     if (fogState.enabled) {
-      const inside = fogState.revealed.some(r => tk.x >= r.x && tk.x <= r.x + r.w && tk.y >= r.y && tk.y <= r.y + r.h);
+      const inside = fogState.revealed.some(r => fogEntryHit(tk.x, tk.y, r));
       if (!inside) return false;
     }
     if (lightState.enabled && lightState.layerHidden !== true) {       const segs = lightBlockers(); const ftU = ftToUnits(1);
@@ -12124,7 +12247,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     const ldef = drawLayerDef(layerOf(it));
     if (ldef.hidden || (ldef.gm && !effectiveGm())) return false;
     if (!tdPlayerView()) return true;
-    if (fogState.enabled && !fogState.revealed.some(r => it.x >= r.x && it.x <= r.x + r.w && it.y >= r.y && it.y <= r.y + r.h)) return false;
+    if (fogState.enabled && !fogState.revealed.some(r => fogEntryHit(it.x, it.y, r))) return false;
     return true;
   }
 
@@ -12138,8 +12261,13 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     const fp = (px, py) => { if (!TD.rot) return [px, py]; const f = rotPct(px / MW * 100, py / MH * 100); return [f.x / 100 * fWp, f.y / 100 * fHp]; };
     if (fogState.enabled) {
       g.fillStyle = "rgba(2,3,6,0.94)"; g.beginPath(); g.rect(0, 0, cw, ch);
-      for (const r of fogState.revealed) { const a = fp(...toUnits({ x: r.x, y: r.y })), b = fp(...toUnits({ x: r.x + r.w, y: r.y + r.h })); g.rect(Math.min(a[0], b[0]) * sx, Math.min(a[1], b[1]) * sy, Math.abs(b[0] - a[0]) * sx, Math.abs(b[1] - a[1]) * sy); }
+      for (const r of fogState.revealed) { if (r.o) continue; const a = fp(...toUnits({ x: r.x, y: r.y })), b = fp(...toUnits({ x: r.x + r.w, y: r.y + r.h })); g.rect(Math.min(a[0], b[0]) * sx, Math.min(a[1], b[1]) * sy, Math.abs(b[0] - a[0]) * sx, Math.abs(b[1] - a[1]) * sy); }
       g.fill("evenodd");
+      /* APOC-V329: round entries are cut as true ellipses in a second
+         pass (destination-out == the evenodd hole result: clear). */
+      g.save(); g.globalCompositeOperation = "destination-out"; g.fillStyle = "rgba(0,0,0,1)";
+      for (const r of fogState.revealed) { if (!r.o) continue; const c = fp(...toUnits({ x: r.x + r.w / 2, y: r.y + r.h / 2 })); g.beginPath(); g.ellipse(c[0] * sx, c[1] * sy, Math.abs(r.w) / 2 / 100 * fWp * sx, Math.abs(r.h) / 2 / 100 * fHp * sy, 0, 0, 7); g.fill(); }
+      g.restore();
     }
     if (lightState.enabled && lightState.layerHidden !== true) {       const segs = lightBlockers(); const ftU = ftToUnits(1);
       const dimP = [], brightP = [];
@@ -12681,7 +12809,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-0633";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-0721";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
