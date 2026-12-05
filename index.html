@@ -6877,8 +6877,8 @@ setInterval(loadSharedEntries, 60000);
   function buildTplList(){
     const host = $("tplList"); if (!host) return;
     host.innerHTML = tplItems.map(it => `<span class="tpl-chip">${esc(tplLabel(it))} <button type="button" class="btn" data-tpl-dec="${it.id}" title="Smaller">\u2212</button><button type="button" class="btn" data-tpl-inc="${it.id}" title="Bigger">+</button><button type="button" class="btn danger" data-tpl-del="${it.id}" title="Remove">\u2715</button></span>`).join("");
-    host.querySelectorAll("[data-tpl-inc]").forEach(b => b.addEventListener("click", async () => { const it = tplItems.find(t => t.id === b.dataset.tplInc); if (!it) return; it.size = Math.min(30, it.size + 1); await saveTemplates(); renderTemplates(); buildTplList(); }));
-    host.querySelectorAll("[data-tpl-dec]").forEach(b => b.addEventListener("click", async () => { const it = tplItems.find(t => t.id === b.dataset.tplDec); if (!it) return; it.size = Math.max(1, it.size - 1); await saveTemplates(); renderTemplates(); buildTplList(); }));
+    host.querySelectorAll("[data-tpl-inc]").forEach(b => b.addEventListener("click", async () => { const it = tplItems.find(t => t.id === b.dataset.tplInc); if (!it || it.locked) return; it.size = Math.min(30, it.size + 1); await saveTemplates(); renderTemplates(); buildTplList(); }));
+    host.querySelectorAll("[data-tpl-dec]").forEach(b => b.addEventListener("click", async () => { const it = tplItems.find(t => t.id === b.dataset.tplDec); if (!it || it.locked) return; it.size = Math.max(1, it.size - 1); await saveTemplates(); renderTemplates(); buildTplList(); }));
     host.querySelectorAll("[data-tpl-del]").forEach(b => b.addEventListener("click", async () => { tplItems = tplItems.filter(t => t.id !== b.dataset.tplDel); await saveTemplates(); renderTemplates(); buildTplList(); }));
   }
   function placeTemplate(kind){
@@ -6905,7 +6905,13 @@ setInterval(loadSharedEntries, 60000);
      it), Bigger / Smaller (the Tools list's size steps, same 1..30
      clamps), Aim +45° (the handle's verb in a fixed step), Delete
      (the list's remove flow). Every verb saves through
-     saveTemplates — the Store path the list and the drags use. */
+     saveTemplates — the Store path the list and the drags use.
+     APOC-V341 (v3.41): the lock now holds against the radial's own
+     verbs too — a locked template refuses the Move arm (and the
+     armed map click) and refuses Bigger / Smaller from BOTH the
+     radial and the Tools list, as a silent no-op with no write,
+     the pin lock's refusal idiom. Aim +45° while locked stays
+     allowed by design (see above); Lock/Unlock always works. */
   let tplMoveArm316 = null;
   function openTplRadial316(it){
     if (isProjecting() || document.body.classList.contains("map-expanded")) return;
@@ -6919,10 +6925,10 @@ setInterval(loadSharedEntries, 60000);
       { id: "delete", label: "Delete", danger: true }
     ];
     showRadial316(it.x, it.y, opts, async o => {
-      if (o.id === "move") { tplMoveArm316 = it.id; $("tplStatus").textContent = "Tap the map where " + tplLabel(it) + " should go \u2014 Esc cancels."; }
+      if (o.id === "move") { if (it.locked) return; tplMoveArm316 = it.id; $("tplStatus").textContent = "Tap the map where " + tplLabel(it) + " should go \u2014 Esc cancels."; }
       else if (o.id === "lock") { it.locked = !it.locked; const ok = await saveTemplates(); renderTemplates(); $("tplStatus").textContent = ok ? tplLabel(it) + (it.locked ? " locked in place." : " unlocked \u2014 drag its dot to move it.") : "That lock change didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
-      else if (o.id === "bigger") { it.size = Math.min(30, it.size + 1); const ok = await saveTemplates(); renderTemplates(); buildTplList(); $("tplStatus").textContent = ok ? tplLabel(it) : "That resize didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
-      else if (o.id === "smaller") { it.size = Math.max(1, it.size - 1); const ok = await saveTemplates(); renderTemplates(); buildTplList(); $("tplStatus").textContent = ok ? tplLabel(it) : "That resize didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
+      else if (o.id === "bigger") { if (it.locked) return; it.size = Math.min(30, it.size + 1); const ok = await saveTemplates(); renderTemplates(); buildTplList(); $("tplStatus").textContent = ok ? tplLabel(it) : "That resize didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
+      else if (o.id === "smaller") { if (it.locked) return; it.size = Math.max(1, it.size - 1); const ok = await saveTemplates(); renderTemplates(); buildTplList(); $("tplStatus").textContent = ok ? tplLabel(it) : "That resize didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
       else if (o.id === "aim") { it.rot = (((it.rot || 0) + 45) % 360 + 360) % 360; const ok = await saveTemplates(); renderTemplates(); $("tplStatus").textContent = ok ? tplLabel(it) + " \u2014 facing " + it.rot + "\u00b0, saved for everybody." : "That rotation didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
       else if (o.id === "delete") { const lbl = tplLabel(it); tplItems = tplItems.filter(t => t.id !== it.id); const ok = await saveTemplates(); renderTemplates(); buildTplList(); $("tplStatus").textContent = ok ? lbl + " removed." : "That delete didn't save \u2014 try again."; if (!ok) loadTemplates(true); }
     });
@@ -6931,7 +6937,7 @@ setInterval(loadSharedEntries, 60000);
     if (!tplMoveArm316) return;
     const it = tplItems.find(t => t.id === tplMoveArm316);
     tplMoveArm316 = null;
-    if (!it) return;
+    if (!it || it.locked) return;
     let p = toXY(e.latlng);
     const sn = rulerSnap(e.latlng); if (sn) p = toXY(sn);
     it.x = Math.round(p.x * 100) / 100; it.y = Math.round(p.y * 100) / 100;
@@ -13199,7 +13205,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1845";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-2314";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
