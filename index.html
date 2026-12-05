@@ -13105,7 +13105,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1545";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1645";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -21313,6 +21313,10 @@ return module.exports; })();</script>
   .map-repo.lib-tucked #libTuckBtn{display:none !important}
 }
 #screenBar .grp-btn{touch-action:none}
+/* APOC-V338 (v3.38, 2026-12-04): the Screens bar's per-screen DM toggles
+   (grpTvDm / grpS2Dm) carry the same pressed treatment as the original
+   tvDm buttons they drive: pressed = that screen is in DM view. */
+#screenBar #grpTvDm[aria-pressed="true"], #screenBar #grpS2Dm[aria-pressed="true"]{box-shadow:inset 0 0 0 2px #f0b43c}
 #apocMap, #apocMap .leaflet-pane, #apocMap .leaflet-marker-icon{touch-action:none!important} /* APOC-V254: the map never scrolls/zooms the PAGE under a drag gesture */
 #phBarTuckBtn{display:none}
 #phBarStrip{display:none}
@@ -21387,6 +21391,20 @@ return module.exports; })();</script>
     { id: "grpScreen2ToDm", label: "Screen 2 to DM", act: function(b){ screen2ToDm(b); } },
     { id: "grpGenerate", label: "Generate Map", act: function(b){ grpGenerate(b); } },
     { id: "grpPushTv", label: "Push to TV", act: function(b){ grpPushTv(b); } },
+    /* APOC-V338 (v3.38, 2026-12-04 — Pass-2 S1b fix): the per-screen DM
+       toggles join the bar. The other four original per-screen buttons
+       (pushTvBtn / screen2OpenBtn / screen2SendBtn / screen2MirrorBtn)
+       are already fully duplicated by the visible bar buttons above —
+       each grp* button proxy-clicks its original — so they are NOT
+       re-homed twice. tvDm1Btn / tvDm2Btn had no visible route at all:
+       the bar offered only dmAll's one-way ON. These two buttons drive
+       the SAME original elements (clickIdRetry, like every grp* here),
+       so the toggle works in BOTH directions — DM view on, and back to
+       player view — per screen, from controls Shaun can actually see.
+       The originals stay parked in the retired V251 rail with their
+       handlers; the rail stays hidden (no resurrection). */
+    { id: "grpTvDm", label: "TV: DM", pressed: false, act: function(b){ grpTvDm(b); } },
+    { id: "grpS2Dm", label: "Screen 2: DM", pressed: false, act: function(b){ grpS2Dm(b); } },
     { id: "grpDmAll", label: "DM View on all", act: function(b){ dmAll(b); } },
     { id: "grpPhoto", label: "Take Photo", act: function(b){ takePhoto(b); } }
   ];
@@ -21550,6 +21568,7 @@ return module.exports; })();</script>
     DEFS.forEach(function(d){
       var b = document.createElement("button");
       b.type = "button"; b.className = "btn grp-btn"; b.id = d.id; b.textContent = d.label;
+      if (d.pressed !== undefined) b.setAttribute("aria-pressed", String(d.pressed));   /* APOC-V338: toggle-state buttons (the per-screen DM pair) */
       b.title = "Drag to rearrange within the bubble";
       b.addEventListener("click", function(){
         if (grpWasDrag()) return;         d.act(b);
@@ -21863,9 +21882,25 @@ return module.exports; })();</script>
   function grpScreen2(b){ clickIdRetry("screen2OpenBtn", b); }
   function grpMirror(b){ clickIdRetry("screen2MirrorBtn", b); }
   function grpPushTv(b){ clickIdRetry("pushTvBtn", b); }
+  /* APOC-V338: per-screen DM toggles — proxy-click the original tvDm
+     buttons (their handlers own the row writes, unchanged), then keep
+     the bar buttons' aria-pressed mirrored to the originals' state so
+     the visible control shows which view each screen is in. The sync
+     also runs on an interval (started in boot) so dmAll's one-click
+     ON and any late-created originals land on the bar buttons too. */
+  function syncGrpDm(){
+    var pairs = [["grpTvDm", "tvDm1Btn"], ["grpS2Dm", "tvDm2Btn"]];
+    for (var i = 0; i < pairs.length; i++) {
+      var g = $(pairs[i][0]), t = $(pairs[i][1]);
+      if (g && t) g.setAttribute("aria-pressed", t.getAttribute("aria-pressed") === "true" ? "true" : "false");
+    }
+  }
+  function grpTvDm(b){ clickIdRetry("tvDm1Btn", b); [350, 1000, 2200].forEach(function(ms){ setTimeout(syncGrpDm, ms); }); }
+  function grpS2Dm(b){ clickIdRetry("tvDm2Btn", b); [350, 1000, 2200].forEach(function(ms){ setTimeout(syncGrpDm, ms); }); }
   function grpGenerate(b){ clickIdRetry("genBtn", b); }
   function boot(){
     buildGroup();
+    syncGrpDm(); setInterval(syncGrpDm, 2500);   /* APOC-V338: keep the bar's per-screen DM toggles showing live state */
     buildLibTuck();
     defaultTuck();
     applyLibTuck();
