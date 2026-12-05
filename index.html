@@ -13310,7 +13310,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0147";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0202";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -21318,6 +21318,223 @@ return module.exports; })();</script>
     rd.readAsText(file);
   }
   window.importDamFile = importDam;
+})();
+</script>
+<script>
+/* ================= APOC-FVTT1: Foundry VTT scene JSON import (DA-parity PA-residue, da-parity-map row #40) ================= */
+(function(){
+/* foundry-core.js — Foundry VTT scene JSON -> APOC-VTT lighting value.
+ * Built 2026-12-05 for the DA-parity PA-residue phase (da-parity-map row
+ * #40), on the da-ingest normalized seam: the output lighting value is the
+ * exact shape the live page consumes ({enabled, walls:[{id,kind,a,b,open,
+ * h?}], lights:[{id,name,x,y,bright,dim,color,flame}]}), identical in
+ * spirit to uvtt-core.js. Standalone: usable in node (module.exports) and
+ * in the browser page (window.convertFoundryScene /
+ * window.foundryToLightState / window.isFoundryScene).
+ *
+ * Foundry scene input (both the current document shape and the legacy
+ * flat export shape that Dungeon Alchemist / map packs emit):
+ *   name, width, height            scene size in PIXELS (unpadded)
+ *   padding                        proportion (0..0.5, Foundry default
+ *                                  0.25) of padding around the scene
+ *   grid {size, distance, units}   (current)  OR  grid: <px number> with
+ *                                  gridDistance / gridUnits (legacy)
+ *   background {src}  OR  img      background image path (never fetched:
+ *                                  it cannot resolve outside Foundry)
+ *   walls: [{ c:[x1,y1,x2,y2],     pixel coords in the PADDED frame
+ *             move, light, sight, sound   sense flags: 0 = does not
+ *                                  block that sense, >0 = blocks (the
+ *                                  numeric scale differs across Foundry
+ *                                  versions; only zero/non-zero matters)
+ *             door: 0 none | 1 door | 2 secret door,
+ *             ds:   0 closed | 1 open | 2 locked }]
+ *   lights: [{ x, y,               pixel coords in the PADDED frame
+ *              config: { bright, dim   radii in GRID UNITS (distance),
+ *                        color, alpha, ... } }]
+ *
+ * PADDING: Foundry expands the canvas by the padding proportion on every
+ * side of the scene rectangle: padX = width * padding, padY = height *
+ * padding, so the padded frame is width + 2*padX by height + 2*padY
+ * (padding 0.25 -> the canvas is 1.5x the scene size, the documented
+ * expansion). Wall/light coordinates live in that padded frame, so all
+ * percentages are taken against the PADDED dimensions — a wall drawn on
+ * the scene's own top edge lands at y = padY / paddedHeight * 100, not 0.
+ *
+ * WALL KIND MAPPING:
+ *   door flag set            -> "door" (open = ds === 1; door:2 is a
+ *                               secret door: still a door, flagged
+ *                               secret:true and counted in the report)
+ *   blocks movement but NEITHER sight nor light (move>0, sight=0,
+ *   light=0)                 -> "window", imported open:true so sight
+ *                               passes exactly as it does in Foundry
+ *                               (close it in the lighting editor to
+ *                               shutter it)
+ *   everything else          -> "wall" (including sight-only/ethereal
+ *                               walls, whose blocking sense is sight)
+ *
+ * LIGHTS: Foundry bright/dim are grid-unit radii; the seam convention
+ * (uvtt-core) is feet = units * feetPerSquare, with feetPerSquare the
+ * scene's grid distance (grid.distance / gridDistance, default 5):
+ * bright = round(brightUnits * dist), dim = round(dimUnits * dist).
+ * Colour: Foundry config.color is "#rrggbb" or null; null/invalid ->
+ * the seam default "#ffc46b" (uvtt-core's default).
+ */
+"use strict";
+function foundryColor(c) {
+  if (c === null || c === undefined || c === "") return "#ffc46b";
+  if (typeof c === "number" && isFinite(c)) {
+    return "#" + (c & 0xffffff).toString(16).padStart(6, "0");
+  }
+  var s = String(c).trim().toLowerCase();
+  if (s.startsWith("0x")) s = s.slice(2);
+  if (s.startsWith("#")) s = s.slice(1);
+  if (/^[0-9a-f]{8}$/.test(s)) s = s.slice(2); /* AARRGGBB -> RRGGBB */
+  if (/^[0-9a-f]{6}$/.test(s)) return "#" + s;
+  if (/^[0-9a-f]{3}$/.test(s)) return "#" + s.split("").map(function (ch) { return ch + ch; }).join("");
+  return "#ffc46b";
+}
+function isFoundryScene(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+  if (o.buildingBlockInstances) return false; /* a .dam, not a scene */
+  if (!Array.isArray(o.walls)) return false;
+  if (!(Number(o.width) > 0) || !(Number(o.height) > 0)) return false;
+  var w0 = o.walls.length ? o.walls[0] : null;
+  if (w0 && !(typeof w0 === "object" && Array.isArray(w0.c))) return false;
+  return Array.isArray(o.lights) || "padding" in o || "grid" in o ||
+         "gridDistance" in o || !!o.background || typeof o.img === "string";
+}
+function convertFoundryScene(scene, opts) {
+  opts = opts || {};
+  if (!scene || typeof scene !== "object") throw new Error("foundry: not an object");
+  var W = Number(scene.width), H = Number(scene.height);
+  if (!(W > 0) || !(H > 0)) throw new Error("foundry: scene width/height missing/invalid");
+  var gridObj = (scene.grid && typeof scene.grid === "object") ? scene.grid : null;
+  var gridSize = gridObj ? Number(gridObj.size) : Number(scene.grid);
+  if (!(gridSize > 0)) gridSize = 100;
+  var dist = gridObj && Number(gridObj.distance) > 0 ? Number(gridObj.distance)
+           : (Number(scene.gridDistance) > 0 ? Number(scene.gridDistance)
+           : (Number(opts.feetPerSquare) > 0 ? Number(opts.feetPerSquare) : 5));
+  var padding = Number(scene.padding);
+  if (!(padding >= 0)) padding = 0.25; /* Foundry's own default */
+  if (padding > 0.5) padding = 0.5;
+  var padX = W * padding, padY = H * padding;
+  var PW = W + 2 * padX, PH = H + 2 * padY;
+  function pctX(x) { return Math.round((Number(x) / PW * 100) * 10000) / 10000; }
+  function pctY(y) { return Math.round((Number(y) / PH * 100) * 10000) / 10000; }
+  var walls = [], lights = [], wi = 0, di = 0, vi = 0, li = 0;
+  var nWall = 0, nDoor = 0, nSecret = 0, nWindow = 0, nSkipped = 0;
+  (Array.isArray(scene.walls) ? scene.walls : []).forEach(function (w) {
+    if (!w || typeof w !== "object" || !Array.isArray(w.c) || w.c.length < 4) { nSkipped++; return; }
+    var c = w.c.map(Number);
+    if (!c.every(isFinite)) { nSkipped++; return; }
+    var a = [pctX(c[0]), pctY(c[1])], b = [pctX(c[2]), pctY(c[3])];
+    var door = Number(w.door) || 0;
+    var move = w.move != null ? Number(w.move) : 1;
+    var sight = w.sight != null ? Number(w.sight) : (w.sense != null ? Number(w.sense) : 1);
+    var light = w.light != null ? Number(w.light) : sight;
+    if (door > 0) {
+      di++; nDoor++; if (door === 2) nSecret++;
+      var dw = { id: "fvtt-d" + di, kind: "door", a: a, b: b, open: Number(w.ds) === 1, h: 8 };
+      if (door === 2) dw.secret = true;
+      walls.push(dw);
+    } else if (move > 0 && sight === 0 && light === 0) {
+      vi++; nWindow++;
+      walls.push({ id: "fvtt-v" + vi, kind: "window", a: a, b: b, open: true, h: 8 });
+    } else {
+      wi++; nWall++;
+      walls.push({ id: "fvtt-w" + wi, kind: "wall", a: a, b: b });
+    }
+  });
+  (Array.isArray(scene.lights) ? scene.lights : []).forEach(function (L) {
+    if (!L || typeof L !== "object") { nSkipped++; return; }
+    var x = Number(L.x), y = Number(L.y);
+    if (!isFinite(x) || !isFinite(y)) { nSkipped++; return; }
+    var cfg = (L.config && typeof L.config === "object") ? L.config : L;
+    var brightU = Number(cfg.bright) || 0, dimU = Number(cfg.dim) || 0;
+    li++;
+    lights.push({ id: "fvtt-l" + li, name: "Imported light " + li, x: pctX(x), y: pctY(y),
+                  bright: Math.round(brightU * dist), dim: Math.round(dimU * dist),
+                  color: foundryColor(cfg.color), flame: false });
+  });
+  var bg = (scene.background && typeof scene.background === "object" && scene.background.src) || scene.img || null;
+  return {
+    lighting: { enabled: true, walls: walls, lights: lights },
+    meta: { name: typeof scene.name === "string" && scene.name ? scene.name : null,
+            w: Math.round((PW / gridSize) * 100) / 100, h: Math.round((PH / gridSize) * 100) / 100,
+            sceneCellsW: Math.round((W / gridSize) * 100) / 100, sceneCellsH: Math.round((H / gridSize) * 100) / 100,
+            gridSize: gridSize, gridDistance: dist, padding: padding,
+            paddedW: PW, paddedH: PH, sceneW: W, sceneH: H, image: bg },
+    report: { walls: nWall, doors: nDoor, secretDoors: nSecret, windows: nWindow,
+              wallSegmentsTotal: walls.length, lights: lights.length, skipped: nSkipped,
+              image: bg, imageResolved: false }
+  };
+}
+if (typeof module !== "undefined" && module.exports) module.exports = { convertFoundryScene: convertFoundryScene, isFoundryScene: isFoundryScene, foundryColor: foundryColor };
+if (typeof window !== "undefined") { window.convertFoundryScene = convertFoundryScene; window.foundryToLightState = convertFoundryScene; window.isFoundryScene = isFoundryScene; window.foundryColor = foundryColor; }
+  /* ---- Foundry import glue (mirrors the .dam import glue above:
+   * placeholder ground -> device copy -> shared upload -> lighting row
+   * -> drop-map registry -> active map -> reload on it) ---- */
+  function $(id){ return document.getElementById(id); }
+  var btn = document.createElement("button");
+  btn.type = "button"; btn.className = "btn"; btn.id = "foundryImportBtn";
+  btn.textContent = "Import Foundry scene (.json)";
+  var inp = document.createElement("input");
+  inp.type = "file"; inp.id = "foundryFileInput"; inp.accept = ".json,application/json"; inp.hidden = true;
+  var host = $("set-map") || $("mapDdPanel") || document.body;
+  host.appendChild(btn); host.appendChild(inp);
+  var fvttStatusEl = document.createElement("span"); fvttStatusEl.id = "foundryImportStatus"; fvttStatusEl.className = "hint"; host.appendChild(fvttStatusEl);
+  function fvttStatus(m){ fvttStatusEl.textContent = m; }
+  function idbPutFvtt(rec){ return new Promise(function(res){ try { var rq = indexedDB.open("apoc-vtt", 1); rq.onupgradeneeded = function(){ rq.result.createObjectStore("maps", { keyPath: "id" }); }; rq.onsuccess = function(){ try { rq.result.transaction("maps", "readwrite").objectStore("maps").put(rec); } catch(e) {} res(); }; rq.onerror = function(){ res(); }; } catch(e) { res(); } }); }
+  async function readSettingF(key){ try { var r = await db.from(SETTINGS_TABLE).select("value").eq("key", key).maybeSingle(); return (r && r.data && r.data.value) ? r.data.value : null; } catch(e) { return null; } }
+  async function writeSettingF(key, value){ await db.from(SETTINGS_TABLE).upsert({ key: key, value: value, updated_at: new Date().toISOString() }, { onConflict: "key" }); }
+  btn.addEventListener("click", function(){ inp.click(); });
+  inp.addEventListener("change", function(){ var f = inp.files && inp.files[0]; if (f) addFoundryFile(f); inp.value = ""; });
+  function renderGroundF(meta){
+    var PW = meta.paddedW, PH = meta.paddedH;
+    var S = (PW <= 4096 && PH <= 4096) ? 1 : 4096 / Math.max(PW, PH);
+    var cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(PW * S)); cv.height = Math.max(1, Math.round(PH * S));
+    var g = cv.getContext("2d");
+    g.fillStyle = "#101114"; g.fillRect(0, 0, cv.width, cv.height);
+    var sx = meta.sceneW * meta.padding * S, sy = meta.sceneH * meta.padding * S, sw = meta.sceneW * S, sh = meta.sceneH * S;
+    g.fillStyle = "#17181c"; g.fillRect(sx, sy, sw, sh);
+    var cell = Math.max(2, meta.gridSize * S);
+    g.strokeStyle = "rgba(255,255,255,0.07)"; g.lineWidth = 1;
+    for (var x = sx; x <= sx + sw + 0.5; x += cell) { g.beginPath(); g.moveTo(x + .5, sy); g.lineTo(x + .5, sy + sh); g.stroke(); }
+    for (var y = sy; y <= sy + sh + 0.5; y += cell) { g.beginPath(); g.moveTo(sx, y + .5); g.lineTo(sx + sw, y + .5); g.stroke(); }
+    g.strokeStyle = "rgba(255,255,255,0.28)"; g.lineWidth = 2; g.strokeRect(sx, sy, sw, sh);
+    return { canvas: cv, cell: Math.max(1, Math.round(meta.gridSize * S)) };
+  }
+  async function addFoundryFile(file){
+    try {
+      var text = await file.text();
+      var scene = JSON.parse(text);
+      if (!isFoundryScene(scene)) throw new Error("not a Foundry scene (no scene size, or no walls with pixel coordinates)");
+      var out = convertFoundryScene(scene);
+      var name = (out.meta.name || (file.name || "Foundry import").replace(/\.json$/i, "")).slice(0, 60) || "Foundry import";
+      var id = "drop-fvtt-" + Date.now().toString(36);
+      var ground = renderGroundF(out.meta);
+      var blob = await new Promise(function(res){ ground.canvas.toBlob(res, "image/png"); });
+      if (!blob) throw new Error("could not render the map ground");
+      var path = "vtt-maps/" + id + ".png";
+      await idbPutFvtt({ id: id, name: name, w: ground.canvas.width, h: ground.canvas.height, blob: blob });
+      var shared = false;
+      try { var up = await db.storage.from("cody-artwork").upload(path, blob, { contentType: "image/png", upsert: false }); shared = !up.error; } catch(e) { shared = false; }
+      if (!shared) throw new Error("the shared image upload didn't go through — nothing was registered");
+      await window.__apocStore323.putRow("vtt_light_" + id, { enabled: true, walls: out.lighting.walls, lights: out.lighting.lights, layerHidden: false, layerOpacity: 1 });
+      var rec = { id: id, name: name, w: ground.canvas.width, h: ground.canvas.height, cell: ground.cell, path: path };
+      var reg = await readSettingF("vtt_dropmaps");
+      var regMaps = (reg && Array.isArray(reg.maps)) ? reg.maps.filter(function(m){ return m.id !== id; }) : [];
+      regMaps.push(rec);
+      await writeSettingF("vtt_dropmaps", { maps: regMaps });
+      await window.__apocStore323.mergeRow("vtt_active", { mapId: id });
+      var rp = out.report;
+      fvttStatus("Imported \"" + name + "\" from Foundry — " + rp.walls + " walls, " + rp.doors + " doors" + (rp.secretDoors ? " (" + rp.secretDoors + " secret)" : "") + ", " + rp.windows + " windows, " + rp.lights + " lights saved for everybody. " + (rp.image ? "Its background image \"" + rp.image + "\" isn't in the file, so the map is a blank grid for now — drop the map image onto it to pair them." : "The file named no background image, so the map is a blank grid for now — drop the map image onto it to pair it.") + " — reopening on it now.");
+      setTimeout(function(){ location.reload(); }, 900);
+    } catch(e) {
+      fvttStatus("That Foundry scene didn't import: " + (e && e.message ? e.message : e));
+    }
+  }
+  window.__addFoundryFile = addFoundryFile;
 })();
 </script>
 
