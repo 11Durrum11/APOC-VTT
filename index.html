@@ -4902,10 +4902,27 @@ setInterval(loadSharedEntries, 60000);
       mk.tray = true;
       pinPatch(mk, ["tray"]);
       const ok = await saveMarkers();
+      /* APOC-V358 (pass-4 regression build): this route was the one
+         shelve path that never synced the tray loader's cache from
+         its completed write and then fired the FULL all-maps loader
+         scan (loadTrayAll303) synchronously in the same breath — the
+         land349 loader/cache family: the scan's per-map ingests and
+         redraws congest the main thread for hundreds of ms right
+         after the write, so the tray flip (rendered from the write's
+         own completion, like every other route) is only OBSERVED
+         hundreds of ms late (probe484 Leg C: 439/594 ms vs the
+         ~102 ms class; the radial/editor routes, which sync the
+         cache at the write, measured 20-91 ms in the same logs).
+         Now this route follows the land349 discipline exactly: sync
+         the cache from the completed write, render, and let the
+         loader refresh ride the page's debounced live path
+         (trayLiveReload303) instead of bursting inline. */
+      if (ok && typeof trayCacheSync349 === "function") trayCacheSync349({ mapId: currentMapId, mapName: currentMapId, store: "markers", rec: mk }, true);
       card.hidden = true;
       draw();
       if (typeof renderPinsTray === "function") renderPinsTray();
-      if (typeof loadTrayAll303 === "function") loadTrayAll303(true);
+      if (typeof trayLiveReload303 === "function") trayLiveReload303();
+      else if (typeof loadTrayAll303 === "function") loadTrayAll303(true);
       setStatus(ok ? `"${mk.name}" is in the Pins tray — drag it back out whenever you want it on the board.` : "That pin could not be shelved — check the connection and try again.");
       if (!ok) loadMarkers(true);
     });
@@ -6754,7 +6771,26 @@ setInterval(loadSharedEntries, 60000);
     if (!editingToken) return;
     const name = $("tokenName").value.trim();
     if (!name) { $("tokenName").focus(); return; }
-    Object.assign(editingToken.tk, {
+    /* APOC-V355: resolve the edited token BY ID against the CURRENT
+       tokens[] at save time (the initiative land356 capture/restore
+       pattern). A poll ingest (loadTokens) replaces tokens[] with
+       fresh objects, so the open-time editingToken.tk reference goes
+       stale: assigning onto it diffed to nothing in saveTokens and
+       the save evaporated while the status claimed success (D-P4-1).
+       The live record takes the form's fields as a genuine edit, so
+       the diff produces exactly one write. If the id is gone, another
+       screen deleted the token while this editor was open: no write,
+       no resurrection, and the status says so. New-token saves keep
+       the original path (the create flow is unchanged). */
+    let saveTk355 = editingToken.tk;
+    if (editingToken.mode === "edit") {
+      saveTk355 = tokens.find(t => t.id === editingToken.tk.id) || null;
+      if (!saveTk355) {
+        tokenStatusEl.textContent = `"${name}" was deleted on another screen — that save didn't go through.`;
+        return;
+      }
+    }
+    Object.assign(saveTk355, {
       name,
       size: parseFloat($("tokenSize").value) || 1,
       color: $("tokenColor").value,
@@ -8107,14 +8143,54 @@ setInterval(loadSharedEntries, 60000);
     $("diceLog").innerHTML = [...diceRolls].slice(-20).reverse().map(r =>
       `<li><strong>${esc(r.who)}</strong>${r.label ? ` — ${esc(r.label)}` : ""}: <span class="dl-total">${r.total}</span> <span class="muted">(${esc(r.expr)}: ${esc(detailText(r))})</span></li>`).join("");
   }
+  /* APOC-V358 (pass-4 regression build): CROSS-CLIENT DICE CONVERGENCE.
+     The land359 queue serialises THIS page's rolls, but the dice_log row
+     is a whole-row upsert: a second client's roll whose re-read started
+     before this page's write landed and whose write lands after it
+     silently erases an entry (probe494 L4, convicted on land363 — the
+     land362->land363 diff itself touches no dice code; the race is in
+     the land359 discipline's cross-client window). Hardening, all
+     inside the existing queue discipline:
+       - every entry this page writes carries a unique id;
+       - this page keeps a session ledger of the entries it has written
+         (diceMine357) and, at each roll's re-read, merges back any of
+         its own entries the fresh row is missing (union by id, in ts
+         order, capped at 50 as before);
+       - after each write the roll verifies with a fresh re-read and
+         union-repairs if its intended array was partly erased;
+       - a coalesced anti-entropy re-check ~1.5 s after a roll repairs
+         an erasure that landed after the verify (the victim is the
+         only client that knows its entry existed);
+       - clears are epoch-scoped: the dice_log value carries an epoch
+         the clear bumps (one write, as before); a page that observes a
+         newer epoch drops its ledger, so a cleared entry can never be
+         merged back. Rows written by older pages carry no epoch and
+         read as epoch 0 — the safe direction (ledger dropped).
+     Uncontended rolls still produce exactly one dice_log write: the
+     verify and the re-check are reads only unless an entry is
+     actually missing. */
+  let diceEpoch357 = 0, diceLedgerEpoch357 = 0, diceMine357 = [], diceSeq357 = 0, diceRepairTimer357 = null;
+  function diceEntryId357(){ return "r" + Date.now().toString(36) + "-" + (++diceSeq357).toString(36) + "-" + Math.random().toString(36).slice(2, 8); }
+  function diceMerge357(stored357, extra357){
+    const seen357 = new Set(), out357 = [];
+    const push357 = e357 => { if (!e357) return; if (e357.id) { if (seen357.has(e357.id)) return; seen357.add(e357.id); } out357.push(e357); };
+    for (const e357 of stored357) push357(e357);
+    for (const e357 of diceMine357) push357(e357);
+    if (extra357) for (const e357 of extra357) push357(e357);
+    out357.sort((a357, b357) => (a357.ts || 0) - (b357.ts || 0));
+    return out357.slice(-50);
+  }
   async function loadDice(quiet){
     const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", "dice_log").maybeSingle();
     if (error) return;
     diceRolls = (data && data.value && Array.isArray(data.value.rolls)) ? data.value.rolls : [];
+    const ep357 = (data && data.value && typeof data.value.epoch === "number") ? data.value.epoch : 0;
+    diceEpoch357 = ep357;
+    if (ep357 !== diceLedgerEpoch357) { diceMine357 = []; diceLedgerEpoch357 = ep357; }
     renderDice();
   }
   async function saveDice(rolls359){
-    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "dice_log", value: { rolls: Array.isArray(rolls359) ? rolls359 : diceRolls }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "dice_log", value: { rolls: Array.isArray(rolls359) ? rolls359 : diceRolls, epoch: diceEpoch357 }, updated_at: new Date().toISOString() }, { onConflict: "key" });
     return !error;
   }
   /* APOC-V342 (land359): DICE RAPID-FIRE LOST-UPDATE FIX (Pass-3 defect D-P3-1).
@@ -8136,12 +8212,53 @@ setInterval(loadSharedEntries, 60000);
     diceQueue359 = run359.catch(() => {});
     return run359;
   }
+  function scheduleDiceRepair357(){
+    if (diceRepairTimer357) return;
+    diceRepairTimer357 = setTimeout(() => {
+      diceRepairTimer357 = null;
+      diceEnqueue359(async () => {
+        if (!diceMine357.length) return;
+        await loadDice(true);
+        if (!diceMine357.length) return;
+        const have357 = new Set(diceRolls.map(r357 => r357 && r357.id));
+        if (!diceMine357.some(e357 => !have357.has(e357.id))) return;
+        const merged357 = diceMerge357(diceRolls, null);
+        diceRolls = merged357;
+        renderDice();
+        await saveDice(merged357);
+      }).catch(() => {});
+    }, 1500);
+  }
   async function doRollQueued359(parsed, expr, label, who){
     await loadDice(true);
-    const next359 = [...diceRolls, { who, label: (label || "").trim(), expr: String(expr).trim(), total: parsed.total, detail: parsed.detail, ts: Date.now() }].slice(-50);
+    const entry357 = { id: diceEntryId357(), who, label: (label || "").trim(), expr: String(expr).trim(), total: parsed.total, detail: parsed.detail, ts: Date.now() };
+    let next359 = diceMerge357(diceRolls, [entry357]);
     diceRolls = next359;
     renderDice();
-    const ok = await saveDice(next359);
+    let ok = await saveDice(next359);
+    if (ok) {
+      /* Verify-after-write (APOC-V358): re-read; if a cross-client
+         stale write erased part of the intended array, union-repair
+         from the fresh row + the intended entries and write once
+         more. No divergence = no extra write. */
+      for (let attempt357 = 0; attempt357 < 2; attempt357++) {
+        await loadDice(true);
+        const have357 = new Set(diceRolls.map(r357 => r357 && r357.id));
+        if (!next359.some(e357 => e357.id && !have357.has(e357.id))) break;
+        next359 = diceMerge357(diceRolls, next359);
+        diceRolls = next359;
+        renderDice();
+        ok = await saveDice(next359);
+        if (!ok) break;
+      }
+      if (ok) {
+        diceMine357 = diceMine357.filter(e357 => next359.some(n357 => n357.id === e357.id));
+        const final357 = next359.find(n357 => n357.id === entry357.id);
+        if (final357 && !diceMine357.some(e357 => e357.id === final357.id)) diceMine357.push(final357);
+        diceLedgerEpoch357 = diceEpoch357;
+        scheduleDiceRepair357();
+      }
+    }
     diceStatusEl.textContent = ok ? `${who} rolled ${parsed.total}.` : "That roll didn't reach the shared log — try again.";
     if (!ok) loadDice(true);
   }
@@ -8159,6 +8276,14 @@ setInterval(loadSharedEntries, 60000);
   $("clearDiceBtn").addEventListener("click", async () => {
     if (!confirm("Clear the shared roll log for everybody?")) return;
     await diceEnqueue359(async () => {
+      /* APOC-V358: the clear bumps the dice epoch (after a fresh
+         re-read, so the bump is monotonic across clients) and drops
+         this page's ledger — a cleared entry can never be merged
+         back by the convergence repair. Still exactly one write. */
+      await loadDice(true);
+      diceEpoch357 = diceEpoch357 + 1;
+      diceMine357 = [];
+      diceLedgerEpoch357 = diceEpoch357;
       diceRolls = [];
       renderDice();
       await saveDice();
@@ -14352,7 +14477,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0815";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1636";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
