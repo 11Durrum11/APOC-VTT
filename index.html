@@ -4898,7 +4898,11 @@ setInterval(loadSharedEntries, 60000);
     const imgs = $("markerImgs").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
         const gmOnly = editing.mode === "edit" ? !!editing.mk.gm : false;
     if (editing.mode === "new") {
-      const fresh = { id: newId(), name: title, kind, x: editing.x, y: editing.y, note, imgs, gm: gmOnly };
+      /* APOC-V345: Add Marker derives its creation coords by the
+         same unguarded route as Add Place (the arm click's toXY),
+         so it takes the identical creation clamp (0–100 both axes);
+         the clamped values are what the single save below writes. */
+      const fresh = { id: newId(), name: title, kind, x: Math.max(0, Math.min(100, editing.x)), y: Math.max(0, Math.min(100, editing.y)), note, imgs, gm: gmOnly };
       markers.push(fresh);
       pinFull(fresh);
       const ok = await saveMarkers();
@@ -5631,7 +5635,14 @@ setInterval(loadSharedEntries, 60000);
     if (!name) { $("placeName").focus(); return; }
     const note = $("placeNote").value.trim();
     if (editingPlace.mode === "new") {
-      places.push({ id: newId(), n: name, x: editingPlace.x, y: editingPlace.y, d: note });
+      /* APOC-V345: range guard — the placement click's % coords are
+         clamped into the map frame (0–100 on both axes, the
+         established clamp idiom) at creation, so a click outside the
+         map art can no longer create a place that renders off-map
+         where it can't be reached (Pass-3 audit, pin section,
+         defect 4). The clamped values are what the single save
+         below writes. */
+      places.push({ id: newId(), n: name, x: Math.max(0, Math.min(100, editingPlace.x)), y: Math.max(0, Math.min(100, editingPlace.y)), d: note });
       const ok = await savePlaces();
       if (!ok) { places.pop(); setStatus("That place didn't save — check the connection and try again."); return; }
     } else {
@@ -13269,7 +13280,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0033";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0118";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -15305,7 +15316,30 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     var latlng = m.mouseEventToLatLng(e);
     var cp = m.latLngToContainerPoint(latlng);
     var hit = null, best = 26;
-    walk(function(l){
+    /* APOC-V345: TARGET-FIRST classify. A bare marker carries no
+       element-level contextmenu handler of its own (the APOC-V279
+       handler on the keyed node opens the card for READ pins only and
+       returns early for bare ones), so a right-click on a bare pin
+       reaches this handler with the pin's own icon element as the
+       event target — yet the geometric walk below re-derives the hit
+       from the click POINT and misses the pin whenever the point
+       projects more than 26 px from its anchor: anywhere on the pin's
+       label beyond the dot's immediate neighbourhood, the menu that
+       opens is the empty-map "Map" menu and the pin's actions —
+       above all its GM-only visibility toggle — are unreachable
+       (Pass-3 audit, pin section, defects 2+3). Resolve the target
+       element to its Leaflet marker first and classify THAT marker
+       (the handler's own classifyMarker, unchanged); the geometric
+       walk below stands exactly as before for every click whose
+       target is not a marker icon (empty map included), and for any
+       target marker that classifies to nothing. */
+    var iconEl345 = e.target && e.target.closest ? e.target.closest(".leaflet-marker-icon") : null;
+    if (iconEl345) {
+      var targetMarker345 = null;
+      walk(function(l){ if (!targetMarker345 && l instanceof window.L.Marker && l.getElement && l.getElement() === iconEl345) targetMarker345 = l; });
+      if (targetMarker345) { var cl345 = classifyMarker(targetMarker345); if (cl345) hit = cl345; }
+    }
+    if (!hit) walk(function(l){
       if (!(l instanceof window.L.Marker) || !l._icon) return;
       var c = m.latLngToContainerPoint(l.getLatLng());
       var d = Math.hypot(c.x - cp.x, c.y - cp.y);
