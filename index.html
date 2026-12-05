@@ -1052,6 +1052,21 @@ body.map-expanded .stage-row{display:contents}
       <span class="muted small" id="lightStatus"></span>
     </div>
     <div class="map-tools">
+      <div class="field" style="flex:1 1 100%" id="terrainPanel">
+        <label>Terrain &amp; Outdoors</label>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:end">
+          <button type="button" class="btn" id="terrainBrushBtn" aria-pressed="false">Terrain brush</button>
+          <span class="field" style="flex:0 1 auto"><label for="terrainSet">Ground</label>
+            <select id="terrainSet"><option value="grass">Grass</option><option value="dirt">Dirt</option><option value="stone">Stone</option><option value="water">Water</option><option value="path">Path</option><option value="erase">Erase to base</option></select></span>
+          <span class="field" style="flex:0 1 auto"><label for="terrainSize">Brush size</label>
+            <input id="terrainSize" type="range" min="1" max="5" step="1" value="2" style="width:90px"> <output class="ps-out" id="terrainSizeOut">2</output></span>
+          <button type="button" class="btn" id="scatterBtn" aria-pressed="false">Vegetation scatter</button>
+          <span class="field" style="flex:0 1 auto"><label for="scatterDensity">Density</label>
+            <input id="scatterDensity" type="range" min="0.1" max="1" step="0.05" value="0.5" style="width:90px"> <output class="ps-out" id="scatterDensityOut">50%</output></span>
+          <button type="button" class="btn" id="terrainUndoBtn">Undo terrain stroke</button>
+          <span class="muted small" id="terrainStatus"></span>
+        </div>
+      </div>
       <div class="field" style="flex:1 1 100%" id="roomBuilderPanel">
         <label>Room Builder — Dungeon Alchemist style</label>
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:end">
@@ -8370,7 +8385,9 @@ setInterval(loadSharedEntries, 60000);
     renderFog();
     renderDraw();
     loadFog(true);
-    loadDraw(true);     setStatus(`Map loaded: ${def.name}.`);
+    loadDraw(true);
+    try { loadTerrain(); } catch (e) {}   /* APOC-V352: terrain follows the map switch on the same path as the draw layer */
+    setStatus(`Map loaded: ${def.name}.`);
   }
   async function saveActiveMap(){ return Store.mergeRow(ACTIVE_KEY, { mapId: currentMapId }); }   /* APOC-V307: the read-merge this function always did, now inside the Store queue */
 
@@ -9810,6 +9827,235 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     counts: () => ({ rooms: roomRecs.length, walls: lightState.walls.length, drawItems: drawItems.length }),
     pctToContainer: (x, y) => { const ll = toLatLng(x, y); const pt = map.latLngToContainerPoint(L.latLng(ll[0], ll[1])); const r = $("apocMap").getBoundingClientRect(); return { x: pt.x + r.left, y: pt.y + r.top }; }
   };
+  /* ---------------- Terrain & Outdoors (PE, APOC-V352) ----------------
+     DA-parity #13/#14/#15. Terrain painting lives on the FLOOR: its own
+     per-map record (vtt_terrain / vtt_terrain_<id>, SETTINGS_TABLE,
+     whole-row upsert — the vtt_rooms precedent), its own Leaflet layer
+     group on the layerMap pane (the room-floor precedent). It is NOT
+     the draw layer: hiding drawings never hides terrain. A stroke is
+     interpolated at sub-cell steps, so painting the water or path set
+     along a drag lays a continuous river / path (#14 rides the brush —
+     no second stroke tool). Vegetation scatter places real PROP_DEFS
+     stamps (tree / bush / rock) through the ordinary stamp path with
+     ONE saveDraw() for the whole stroke. */
+  const terrainKey = () => currentMapId === "faerun" ? "vtt_terrain" : `vtt_terrain_${currentMapId}`;
+  const TERRAIN_SETS = {
+    grass: { floor: "#5d6c4b", floor2: "#647450", line: "rgba(0,0,0,.16)", td: 0x5d6c4b },
+    dirt:  { floor: "#6b5a44", floor2: "#72614c", line: "rgba(0,0,0,.22)", td: 0x6b5a44 },
+    stone: { floor: "#6e6b64", floor2: "#76736b", line: "rgba(0,0,0,.30)", td: 0x6e6b64 },
+    water: { floor: "#3a4a4e", floor2: "#42565b", line: "rgba(190,205,200,.25)", td: 0x3a4a4e },
+    path:  { floor: "#6f6046", floor2: "#77694d", line: "rgba(0,0,0,.18)", td: 0x77694d }
+  };
+  let terrainRec = null, terrainCells = {}, terrainFor = null, terrainLayer = null;
+  let terrainMode = null, terrainStroke = null, terrainUndoStack = [];
+  const terrainStatus = msg => { const el = $("terrainStatus"); if (el) el.textContent = msg; };
+  function terrainSeedFor(id){ let h = 2166136261; for (const c of String(id)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) || 1; }
+  async function loadTerrain(){
+    if (!db) return;
+    const forMap = currentMapId, forKey = terrainKey();
+    const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", forKey).maybeSingle();
+    if (error) return;
+    if (currentMapId !== forMap) return; /* switched mid-load: discard; the interval reloads for the new map */
+    const v = (data && data.value && typeof data.value === "object") ? data.value : null;
+    terrainRec = { v: 1, seed: (v && typeof v.seed === "number") ? v.seed : terrainSeedFor(currentMapId), cells: (v && v.cells && typeof v.cells === "object") ? v.cells : {} };
+    terrainCells = terrainRec.cells;
+    terrainFor = currentMapId;
+    terrainUndoStack = [];
+    renderTerrain();
+  }
+  async function saveTerrain(){
+    if (!terrainRec) terrainRec = { v: 1, seed: terrainSeedFor(currentMapId), cells: terrainCells };
+    terrainRec.cells = terrainCells;
+    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: terrainKey(), value: { v: 1, seed: terrainRec.seed, cells: terrainCells }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+    return !error;
+  }
+  const terrainTileCache = {};
+  function terrainTileURL(set, gx, gy){
+    const ck = set + ":" + ((gx * 31 + gy * 17) % 3);
+    if (terrainTileCache[ck]) return terrainTileCache[ck];
+    const th = TERRAIN_SETS[set] || TERRAIN_SETS.grass;
+    const cell = 96, cv = document.createElement("canvas"); cv.width = cell; cv.height = cell;
+    const g = cv.getContext("2d");
+    const rng = mulberry32(terrainSeedFor(set + "|" + ck));
+    g.fillStyle = th.floor; g.fillRect(0, 0, cell, cell);
+    for (let i = 0; i < 26; i++) { g.fillStyle = rng() < 0.5 ? th.floor : th.floor2; g.globalAlpha = 0.25 + rng() * 0.35; const w = 6 + rng() * 22; g.fillRect(rng() * cell, rng() * cell, w, w * 0.7); }
+    g.globalAlpha = 1;
+    if (set === "water") { g.strokeStyle = th.line; g.lineWidth = 3; for (let i = 0; i < 3; i++) { g.beginPath(); const y0 = 18 + i * 30 + rng() * 8; g.moveTo(6, y0); g.bezierCurveTo(cell * 0.35, y0 - 7, cell * 0.6, y0 + 7, cell - 6, y0); g.stroke(); } }
+    else if (set === "path") { g.fillStyle = "rgba(0,0,0,.10)"; g.fillRect(cell * 0.3, 0, cell * 0.4, cell); g.fillStyle = th.floor2; for (let i = 0; i < 8; i++) { g.globalAlpha = 0.3 + rng() * 0.3; g.fillRect(cell * (0.34 + rng() * 0.3), rng() * cell, 5, 3); } g.globalAlpha = 1; }
+    else { g.strokeStyle = th.line; g.lineWidth = 2; g.strokeRect(0, 0, cell, cell); }
+    terrainTileCache[ck] = cv.toDataURL("image/png");
+    return terrainTileCache[ck];
+  }
+  function renderTerrain(){
+    if (!window.map) return;
+    if (!terrainLayer) { terrainLayer = L.layerGroup().addTo(map); }
+    terrainLayer.clearLayers();
+    for (const k in terrainCells) {
+      const set = terrainCells[k]; if (!TERRAIN_SETS[set]) continue;
+      const [gx, gy] = k.split(",").map(Number);
+      const a = toLatLng(cellPctX(gx), cellPctY(gy)), b = toLatLng(cellPctX(gx + 1), cellPctY(gy + 1));
+      const ov = L.imageOverlay(terrainTileURL(set, gx, gy), [a, b], { pane: "layerMap", interactive: false });
+      if (set === "water") ov.on("add", () => { const el = ov.getElement(); if (el) el.classList.add("terr-water"); });
+      terrainLayer.addLayer(ov);
+    }
+  }
+  function terrainSetMode(mode){
+    terrainMode = mode;
+    const bb = $("terrainBrushBtn"), sb = $("scatterBtn");
+    if (bb) bb.setAttribute("aria-pressed", String(mode === "paint"));
+    if (sb) sb.setAttribute("aria-pressed", String(mode === "scatter"));
+    if (mode) {
+      try { setRoomTool(false); } catch (e) {}
+      const dt = $("drawTool"); if (dt && dt.value) { dt.value = ""; dt.dispatchEvent(new Event("change", { bubbles: true })); }
+      try { map.dragging.disable(); } catch (e) {}
+    } else { try { if (typeof rulerOn === "undefined" || !rulerOn) map.dragging.enable(); } catch (e) {} }
+    terrainStatus(mode === "paint" ? "Terrain brush on — drag on the map to paint the ground." : mode === "scatter" ? "Scatter on — drag over an area to grow vegetation." : "");
+  }
+  function terrainBrushCells(fx, fy, size){
+    const cols = roomCols(), rows = roomRows(), out = [], r = size / 2 + 0.25;
+    const x0 = Math.max(0, Math.floor(fx - r - 1)), x1 = Math.min(cols - 1, Math.ceil(fx + r + 1));
+    const y0 = Math.max(0, Math.floor(fy - r - 1)), y1 = Math.min(rows - 1, Math.ceil(fy + r + 1));
+    for (let gy = y0; gy <= y1; gy++) for (let gx = x0; gx <= x1; gx++)
+      if (Math.hypot(gx + 0.5 - fx, gy + 0.5 - fy) <= r) out.push([gx, gy]);
+    return out;
+  }
+  function terrainPaintAt(fx, fy){
+    const set = $("terrainSet").value, size = parseInt($("terrainSize").value, 10) || 2;
+    for (const [gx, gy] of terrainBrushCells(fx, fy, size)) {
+      const k = gx + "," + gy;
+      if (terrainStroke && !terrainStroke.before.has(k)) terrainStroke.before.set(k, k in terrainCells ? terrainCells[k] : null);
+      if (set === "erase") { if (k in terrainCells) { delete terrainCells[k]; terrainStroke.changed = true; } }
+      else if (terrainCells[k] !== set) { terrainCells[k] = set; terrainStroke.changed = true; }
+      if (terrainStroke) terrainStroke.cells.add(k);
+    }
+  }
+  function terrainStrokeTo(p, from){
+    const cols = roomCols(), rows = roomRows();
+    const fx = p.x / 100 * cols, fy = p.y / 100 * rows;
+    if (!from) { terrainPaintAt(fx, fy); terrainStroke.last = { fx, fy }; return; }
+    const dx = fx - from.fx, dy = fy - from.fy, steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 0.3));
+    for (let i = 1; i <= steps; i++) terrainPaintAt(from.fx + dx * i / steps, from.fy + dy * i / steps);
+    terrainStroke.last = { fx, fy };
+  }
+  async function terrainFinishStroke(){
+    const st = terrainStroke; terrainStroke = null;
+    if (!st) return;
+    if (st.mapId && st.mapId !== currentMapId) return; /* stroke belonged to the previous map; never write it into this one */
+    if (terrainMode === "scatter") { await scatterFinish(st); return; }
+    if (!st.changed) return;
+    terrainUndoStack.push(st.before); if (terrainUndoStack.length > 20) terrainUndoStack.shift();
+    renderTerrain();
+    const ok = await saveTerrain();
+    terrainStatus(ok ? "Terrain saved — the table sees it." : "Terrain didn't save — refreshed.");
+    if (!ok) loadTerrain();
+  }
+  /* ---- vegetation scatter (#15) ---- */
+  function scatterBlockedCells(){
+    const cols = roomCols(), rows = roomRows(), blocked = new Set();
+    const ck = (x, y) => x + "," + y;
+    try {
+      for (const w of (lightState.walls || [])) {
+        const ax = w.a[0] / 100 * cols, ay = w.a[1] / 100 * rows, bx = w.b[0] / 100 * cols, by = w.b[1] / 100 * rows;
+        const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 0.2));
+        for (let i = 0; i <= steps; i++) {
+          const x = Math.floor(ax + (bx - ax) * i / steps), y = Math.floor(ay + (by - ay) * i / steps);
+          for (let oy = -0; oy <= 0; oy++) for (let ox = 0; ox <= 0; ox++) blocked.add(ck(x + ox, y + oy));
+          blocked.add(ck(x, y));
+        }
+      }
+    } catch (e) {}
+    try { for (const t of (tokens || [])) blocked.add(ck(Math.floor(t.x / 100 * cols), Math.floor(t.y / 100 * rows))); } catch (e) {}
+    for (const it of drawItems) {
+      if (it.type !== "stamp") continue;
+      const fw = it.fw || it.size || 1, fh = it.fh || it.size || 1;
+      const cx = it.x / 100 * cols, cy = it.y / 100 * rows;
+      for (let gy = Math.floor(cy - fh / 2); gy <= Math.floor(cy + fh / 2); gy++) for (let gx = Math.floor(cx - fw / 2); gx <= Math.floor(cx + fw / 2); gx++) blocked.add(ck(gx, gy));
+    }
+    return blocked;
+  }
+  async function scatterFinish(st){
+    const cols = roomCols(), rows = roomRows();
+    const cand = [...st.cells].map(k => k.split(",").map(Number)).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    if (!cand.length) return;
+    const density = parseFloat($("scatterDensity").value) || 0.5;
+    const bbox = cand.reduce((a, c) => [Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[2], c[0]), Math.max(a[3], c[1])], [1e9, 1e9, -1e9, -1e9]).join(",");
+    const rng = mulberry32(terrainSeedFor(currentMapId + "|scatter|" + (terrainRec ? terrainRec.seed : 0) + "|" + bbox + "|" + density));
+    const blocked = scatterBlockedCells(), chosen = new Set();
+    const strokeId = "sc" + terrainSeedFor(bbox + "|" + cand.length).toString(36);
+    const placed = [];
+    const areaFree = (gx, gy, w, h) => {
+      for (let y = gy; y < gy + h; y++) for (let x = gx; x < gx + w; x++) {
+        const k = x + "," + y;
+        if (x < 0 || y < 0 || x >= cols || y >= rows || blocked.has(k) || chosen.has(k) || terrainCells[k] === "water") return false;
+      }
+      return true;
+    };
+    for (const [gx, gy] of cand) {
+      if (rng() >= density) continue;
+      const roll = rng();
+      const prop = roll < 0.5 ? "tree" : roll < 0.8 ? "bush" : "rock";
+      const d = PROP_DEFS[prop]; if (!d) continue;
+      if (!areaFree(gx, gy, d.fw, d.fh)) continue;
+      for (let y = gy; y < gy + d.fh; y++) for (let x = gx; x < gx + d.fw; x++) chosen.add(x + "," + y);
+      placed.push({ type: "stamp", x: Math.round((gx + d.fw / 2) / cols * 10000) / 100, y: Math.round((gy + d.fh / 2) / rows * 10000) / 100, size: d.fw, rot: [0, 90, 180, 270][Math.floor(rng() * 4)], sym: "", color: d.color === "gold" ? "amber" : d.color, layer: "shared", gm: false, prop, fw: d.fw, fh: d.fh, scatter: strokeId });
+    }
+    if (!placed.length) { terrainStatus("Scatter placed nothing — the area is blocked or too sparse."); return placed; }
+    for (const it of placed) drawItems.push(it);
+    const ok = await saveDraw();
+    renderDraw();
+    terrainStatus(ok ? ("Scatter grew " + placed.length + " pieces — saved in one go.") : "Scatter didn't save — refreshed.");
+    if (!ok) loadDraw(true);
+    return placed;
+  }
+  map.on("mousedown", e => {
+    if (!terrainMode || isProjecting() || !gmView) return;
+    terrainStroke = { before: new Map(), cells: new Set(), changed: false, last: null, mapId: currentMapId };
+    terrainStrokeTo(toXY(e.latlng), null);
+    if (terrainMode === "paint") renderTerrain();
+  });
+  map.on("mousemove", e => {
+    if (!terrainStroke) return;
+    terrainStrokeTo(toXY(e.latlng), terrainStroke.last);
+    if (terrainMode === "paint") renderTerrain();
+  });
+  map.on("mouseup", () => { if (terrainStroke) terrainFinishStroke(); });
+  window.addEventListener("mouseup", () => { if (terrainStroke) terrainFinishStroke(); });
+  $("terrainBrushBtn").addEventListener("click", () => terrainSetMode(terrainMode === "paint" ? null : "paint"));
+  $("scatterBtn").addEventListener("click", () => terrainSetMode(terrainMode === "scatter" ? null : "scatter"));
+  $("terrainSize").addEventListener("input", () => { $("terrainSizeOut").textContent = $("terrainSize").value; });
+  $("scatterDensity").addEventListener("input", () => { $("scatterDensityOut").textContent = Math.round(parseFloat($("scatterDensity").value) * 100) + "%"; });
+  $("terrainUndoBtn").addEventListener("click", async () => {
+    const before = terrainUndoStack.pop();
+    if (!before) { terrainStatus("Nothing to undo."); return; }
+    for (const [k, v] of before) { if (v === null) delete terrainCells[k]; else terrainCells[k] = v; }
+    renderTerrain();
+    const ok = await saveTerrain();
+    terrainStatus(ok ? "Terrain stroke undone." : "Undo didn't save — refreshed.");
+    if (!ok) loadTerrain();
+  });
+  try {
+    const st = document.createElement("style");
+    st.textContent = "@keyframes terrShimmer { 0%,100% { opacity: .9 } 50% { opacity: 1 } } .terr-water { animation: terrShimmer 3.2s ease-in-out infinite; }";
+    document.head.appendChild(st);
+  } catch (e) {}
+  setInterval(() => { if (terrainFor !== currentMapId) loadTerrain(); }, 900);
+  if (document.readyState !== "loading") loadTerrain(); else document.addEventListener("DOMContentLoaded", loadTerrain);
+  window.__terrainApi = {
+    arm: mode => terrainSetMode(mode || null),
+    mode: () => terrainMode,
+    setSet: v => { $("terrainSet").value = v; },
+    setSize: v => { $("terrainSize").value = String(v); $("terrainSizeOut").textContent = String(v); },
+    setDensity: v => { $("scatterDensity").value = String(v); $("scatterDensityOut").textContent = Math.round(v * 100) + "%"; },
+    stroke: async pts => { terrainStroke = { before: new Map(), cells: new Set(), changed: false, last: null, mapId: currentMapId }; for (const p of pts) terrainStrokeTo(p, terrainStroke.last); renderTerrain(); const st = terrainStroke; await terrainFinishStroke(); return st ? st.cells.size : 0; },
+    scatterStroke: async pts => { terrainStroke = { before: new Map(), cells: new Set(), changed: false, last: null, mapId: currentMapId }; for (const p of pts) terrainStrokeTo(p, terrainStroke.last); const st = terrainStroke; terrainStroke = null; return scatterFinish(st); },
+    cells: () => ({ ...terrainCells }),
+    count: () => Object.keys(terrainCells).length,
+    seed: () => terrainRec ? terrainRec.seed : null,
+    overlays: () => { let n = 0; if (terrainLayer) terrainLayer.eachLayer(() => n++); return n; },
+    gridDims: () => [roomCols(), roomRows()],
+    pctToContainer: (x, y) => { const ll = toLatLng(x, y); const pt = map.latLngToContainerPoint(L.latLng(ll[0], ll[1])); const r = $("apocMap").getBoundingClientRect(); return { x: pt.x + r.left, y: pt.y + r.top }; }
+  };
+
   function idbOpen(){
     return new Promise((res, rej) => {
       const r = indexedDB.open("apoc-vtt", 1);
@@ -13285,6 +13531,22 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       fp200.rotation.x = -Math.PI / 2; fp200.position.set(Wu / 2, 0.012, Hu / 2); fp200.receiveShadow = true; fp200.name = "tdPBRFloor";
       TD.root.add(fp200);
     }
+    try {
+      const tApi352 = window.__terrainApi;
+      if (tApi352 && tApi352.cells) {
+        const tCells352 = tApi352.cells(), tKeys352 = Object.keys(tCells352);
+        if (tKeys352.length) {
+          const [tCols352, tRows352] = tApi352.gridDims();
+          for (const k of tKeys352.slice(0, 4000)) {
+            const gp352 = k.split(",").map(Number);
+            const w352 = tdW((gp352[0] + 0.5) / tCols352 * 100, (gp352[1] + 0.5) / tRows352 * 100);
+            const m352 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: (TERRAIN_SETS[tCells352[k]] || {}).td || 0x555550, roughness: 1 }));
+            m352.rotation.x = -Math.PI / 2; m352.position.set(w352[0], 0.02, w352[1]); m352.receiveShadow = true; m352.name = "tdTerrain";
+            TD.root.add(m352);
+          }
+        }
+      }
+    } catch (e) {}
         const genTheme = TD.genData && TD.genData.theme;
     const wallKind = genTheme === "wood" || genTheme === "grass" ? "wood" : genTheme === "marble" ? "marble" : "stone";
     const wallTex = tdWallTexture(wallKind); wallTex.repeat.set(1, 1);
@@ -13714,7 +13976,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0340";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0417";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
