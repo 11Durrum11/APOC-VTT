@@ -7933,21 +7933,44 @@ setInterval(loadSharedEntries, 60000);
     diceRolls = (data && data.value && Array.isArray(data.value.rolls)) ? data.value.rolls : [];
     renderDice();
   }
-  async function saveDice(){
-    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "dice_log", value: { rolls: diceRolls }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  async function saveDice(rolls359){
+    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "dice_log", value: { rolls: Array.isArray(rolls359) ? rolls359 : diceRolls }, updated_at: new Date().toISOString() }, { onConflict: "key" });
     return !error;
   }
-  async function doRoll(expr, label){
-    const parsed = parseExpr(expr);
-    if (!parsed) { diceStatusEl.textContent = "Can't read that roll — try 2d6+3 or 1d20."; return; }
-    const who = $("diceName").value.trim() || "Someone at the table";
-    localStorage.setItem("apocDiceName", who);
+  /* APOC-V342 (land359): DICE RAPID-FIRE LOST-UPDATE FIX (Pass-3 defect D-P3-1).
+     doRoll's read-modify-write is serialised through the diceQueue359 promise
+     queue: each queued roll re-reads the CURRENT stored dice_log row
+     (loadDice, the freshInit356 discipline) immediately before appending, then
+     upserts the array it built from that fresh read — so N rapid rolls on this
+     page produce N sequential writes each building on the last, and a remote
+     roll that landed in the stored row between two local rolls is picked up
+     by the next roll's re-read instead of being overwritten. The clear-log
+     write goes through the same queue, so a clear cannot be rewound by a
+     roll still in flight (and a roll queued after a clear builds on the
+     cleared log). Invalid expressions never enter the queue: they are
+     refused synchronously with the established message and zero writes.
+     Exactly one dice_log write per roll, as before. */
+  let diceQueue359 = Promise.resolve();
+  function diceEnqueue359(task359){
+    const run359 = diceQueue359.then(task359, task359);
+    diceQueue359 = run359.catch(() => {});
+    return run359;
+  }
+  async function doRollQueued359(parsed, expr, label, who){
     await loadDice(true);
-    diceRolls = [...diceRolls, { who, label: (label || "").trim(), expr: String(expr).trim(), total: parsed.total, detail: parsed.detail, ts: Date.now() }].slice(-50);
+    const next359 = [...diceRolls, { who, label: (label || "").trim(), expr: String(expr).trim(), total: parsed.total, detail: parsed.detail, ts: Date.now() }].slice(-50);
+    diceRolls = next359;
     renderDice();
-    const ok = await saveDice();
+    const ok = await saveDice(next359);
     diceStatusEl.textContent = ok ? `${who} rolled ${parsed.total}.` : "That roll didn't reach the shared log — try again.";
     if (!ok) loadDice(true);
+  }
+  function doRoll(expr, label){
+    const parsed = parseExpr(expr);
+    if (!parsed) { diceStatusEl.textContent = "Can't read that roll — try 2d6+3 or 1d20."; return Promise.resolve(); }
+    const who = $("diceName").value.trim() || "Someone at the table";
+    localStorage.setItem("apocDiceName", who);
+    return diceEnqueue359(() => doRollQueued359(parsed, expr, label, who));
   }
   $("diceName").value = localStorage.getItem("apocDiceName") || "";
   $("diceRollBtn").addEventListener("click", () => doRoll($("diceExpr").value, $("diceLabel").value));
@@ -7955,9 +7978,11 @@ setInterval(loadSharedEntries, 60000);
   $("quickDice").querySelectorAll("button").forEach(b => b.addEventListener("click", () => doRoll(`1d${b.dataset.sides}`, $("diceLabel").value)));
   $("clearDiceBtn").addEventListener("click", async () => {
     if (!confirm("Clear the shared roll log for everybody?")) return;
-    diceRolls = [];
-    renderDice();
-    await saveDice();
+    await diceEnqueue359(async () => {
+      diceRolls = [];
+      renderDice();
+      await saveDice();
+    });
   });
     function getMacros(){ try { return JSON.parse(localStorage.getItem("apocMacros") || "[]"); } catch(e) { return []; } }
   function renderMacros(){
@@ -13205,7 +13230,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-2314";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-2341";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
