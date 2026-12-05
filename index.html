@@ -6166,29 +6166,44 @@ setInterval(loadSharedEntries, 60000);
        satellite's repaint) can sit behind the same gate. */
     if (!Store.ingestValue(vttKey(), (data && data.value) || null) && settingsAppliedKey === vttKey()) return false;
     settingsAppliedKey = vttKey();
-    if (data && data.value) {
-      if (Number(data.value.feetPerSquare) > 0) feetPerSquare = Number(data.value.feetPerSquare);
-      if (data.value.unit === "mi" || data.value.unit === "ft") scaleUnit = data.value.unit;
-      if (data.value.gridType === "hex" || data.value.gridType === "square") gridType = data.value.gridType;
-      if (typeof data.value.gridOn === "boolean" && data.value.gridOn !== gridOn) { gridOn = data.value.gridOn; $("gridToggle").checked = gridOn; drawGrid(); if (gridOn) gridLayer.addTo(map); else map.removeLayer(gridLayer); }       const rotIn = Number(data.value.rotation);
-      if ([0, 1, 2, 3].includes(rotIn) && rotIn !== mapRot) { mapRot = rotIn; applyMapRotation(); }
-      gridCellOverride = Number(data.value.cell) > 0 ? Number(data.value.cell) : 0;
-      gridOX = Number(data.value.gridOX) || 0;
-      gridOY = Number(data.value.gridOY) || 0;
-      const gdIn = Number(data.value.gridDark);
-      gridDark = (gdIn >= 0 && gdIn <= 100) ? gdIn : 0;
-      if (typeof data.value.wordsOn === "boolean") wordsOn293 = data.value.wordsOn;
-      if (typeof data.value.cartoucheOn === "boolean") cartoucheOn293 = data.value.cartoucheOn;
-      { const wT = $("wordsToggle"); if (wT) wT.checked = wordsOn293; const cT = $("cartoucheToggle"); if (cT) cT.checked = cartoucheOn293; }
-      try { apoc293InvalidateComposite(); apoc293SyncVis(); } catch(e) {}
-      if (document.activeElement !== $("gridDark")) $("gridDark").value = gridDark;
-      { const fbIn = Number(data.value.fogBrush); fogBrushCells = (fbIn >= 0.5 && fbIn <= 5) ? fbIn : 1; syncFogBrush(); }   /* APOC-V329: per-map fog brush size follows the loaded settings row */
-      syncGridSize295();   /* APOC-V295: size slider follows the loaded cell */
-      if (document.activeElement !== $("scaleFeet")) $("scaleFeet").value = scaleInputVal();
-      $("scaleUnit").value = scaleUnit;
-      $("gridType").value = gridType;
-      if (gridOn) drawGrid();
-    } else { fogBrushCells = 1; syncFogBrush(); }   /* APOC-V329: a map with no settings row yet carries the default brush size */
+    /* APOC-V334 (land351): a map's settings resolve from THIS map's own
+       defaults — the page's built-in values (feetPerSquare 5, unit "ft",
+       gridType "square", gridOn false, rotation 0, cell 0 = the map's own
+       CELL, gridOX/gridOY 0, gridDark 0, wordsOn/cartoucheOn true,
+       fogBrush 1) — overlaid with the fields this map's OWN row actually
+       carries. Pre-v3.34, a map with no settings row reset only fogBrush
+       (the v3.29 fix) and a row missing a field kept the previous value
+       too, so a rowless map inherited the previous map's grid type, cell,
+       on/off, darkness, offsets and scale (Saint James opened with
+       Faerûn's hex grid at 15 miles per square), and the first settings
+       touch crystallised the borrowed values as that map's own row.
+       Resolution is in-memory only: no row is written here — a row is
+       still born only on a settings write, exactly as before, and a
+       full row restores exactly as it always has. */
+    const row334 = (data && data.value) || {};
+    feetPerSquare = Number(row334.feetPerSquare) > 0 ? Number(row334.feetPerSquare) : 5;
+    scaleUnit = (row334.unit === "mi" || row334.unit === "ft") ? row334.unit : "ft";
+    gridType = (row334.gridType === "hex" || row334.gridType === "square") ? row334.gridType : "square";
+    const gridOn334 = typeof row334.gridOn === "boolean" ? row334.gridOn : false;
+    if (gridOn334 !== gridOn) { gridOn = gridOn334; $("gridToggle").checked = gridOn; drawGrid(); if (gridOn) gridLayer.addTo(map); else map.removeLayer(gridLayer); }
+    const rotIn334 = [0, 1, 2, 3].includes(Number(row334.rotation)) ? Number(row334.rotation) : 0;
+    if (rotIn334 !== mapRot) { mapRot = rotIn334; applyMapRotation(); }
+    gridCellOverride = Number(row334.cell) > 0 ? Number(row334.cell) : 0;
+    gridOX = Number(row334.gridOX) || 0;
+    gridOY = Number(row334.gridOY) || 0;
+    const gdIn334 = Number(row334.gridDark);
+    gridDark = (gdIn334 >= 0 && gdIn334 <= 100) ? gdIn334 : 0;
+    wordsOn293 = typeof row334.wordsOn === "boolean" ? row334.wordsOn : true;
+    cartoucheOn293 = typeof row334.cartoucheOn === "boolean" ? row334.cartoucheOn : true;
+    { const wT = $("wordsToggle"); if (wT) wT.checked = wordsOn293; const cT = $("cartoucheToggle"); if (cT) cT.checked = cartoucheOn293; }
+    try { apoc293InvalidateComposite(); apoc293SyncVis(); } catch(e) {}
+    if (document.activeElement !== $("gridDark")) $("gridDark").value = gridDark;
+    { const fbIn = Number(row334.fogBrush); fogBrushCells = (fbIn >= 0.5 && fbIn <= 5) ? fbIn : 1; syncFogBrush(); }   /* APOC-V329: per-map fog brush size follows the loaded settings row (default 1 when the row carries none) */
+    syncGridSize295();   /* APOC-V295: size slider follows the loaded cell */
+    if (document.activeElement !== $("scaleFeet")) $("scaleFeet").value = scaleInputVal();
+    $("scaleUnit").value = scaleUnit;
+    $("gridType").value = gridType;
+    if (gridOn) drawGrid();
     return true;
   }
   async function saveVttSettings(){
@@ -7926,6 +7941,7 @@ setInterval(loadSharedEntries, 60000);
     hoverHide311();   /* APOC-V311: a map switch retires any hover preview */
     currentMapId = id;
     mapRot = 0;     MW = def.w; MH = def.h; CELL = def.cell;
+    gridCellOverride = 0;   /* APOC-V334: the previous map's calibrated cell must not defeat this map's own CELL via cellNow() while its settings row loads (loadVttSettings then applies the row's own cell, or 0) */
     bounds = [[0, 0], [MH, MW]];
     map.setMaxBounds([[-MH, -MW], [MH * 2, MW * 2]]);     map.removeLayer(baseOverlay);
     apoc293RemoveSplit();
@@ -12942,7 +12958,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1125";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1240";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
