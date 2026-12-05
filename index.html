@@ -1072,6 +1072,12 @@ body.map-expanded .stage-row{display:contents}
           <button type="button" class="btn" id="roomRestyleBtn">Restyle floor</button>
           <button type="button" class="btn" id="roomDeleteBtn">Delete room</button>
         </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:4px">
+          <span class="small">Furnish parts:</span>
+          <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="roomPartFurniture" checked> Furniture</label>
+          <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="roomPartLights" checked> Lights</label>
+          <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="roomPartClutter" checked> Clutter</label>
+        </div>
         <p class="muted small" id="roomStatus"></p>
       </div>
       <div class="field" style="flex:0 1 auto">
@@ -1288,6 +1294,9 @@ body.map-expanded .stage-row{display:contents}
               <label for="genNotes">Notes (optional)</label>
               <input id="genNotes" type="text" autocomplete="off" placeholder="e.g. the sunken chapel under the Bastion">
             </div>
+            <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="genPartFurniture" checked> Furniture</label>
+            <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="genPartLights" checked> Lights</label>
+            <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="genPartClutter" checked> Clutter</label>
             <button type="button" class="btn primary" id="genBtn">Generate map</button>
             <button type="button" class="btn" id="genRerollBtn">Re-roll layout</button>
             <span class="muted small" id="genStatus"></span>
@@ -9407,6 +9416,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     roomRecs = (data && data.value && Array.isArray(data.value.rooms)) ? data.value.rooms : [];
     roomRecsFor = currentMapId;
     buildRoomList(); renderRoomFloors();
+    { const sr349 = selectedRoom(); if (sr349) applyRoomPartsToPanel349(roomParts349(sr349)); else applyRoomPartsToPanel349(storedRoomParts349()); }
   }
   async function saveRooms(){
     const { error } = await db.from(SETTINGS_TABLE).upsert({ key: roomsKey(), value: { rooms: roomRecs }, updated_at: new Date().toISOString() }, { onConflict: "key" });
@@ -9456,8 +9466,24 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
         if (inPoly(x, y)) cells.push([x, y]);
     return cells;
   }
+  /* APOC-V349 (PD-RESIDUE #5): per-part generation config — DA's AI-config
+     model. Every prop the furnishing/generation engines place belongs to
+     exactly one part: "lights" (the light-bearing props), "clutter" (loose
+     dressing/storage), or "furniture" (everything else — the default).
+     A part toggled off places NONE of that part. The classification is the
+     single source both engines read (the whole-map generator's placeProps
+     gates on the same propPart349). */
+  const PROP_PART_LIGHTS349 = new Set(["candle", "fireplace", "brazier", "campfire"]);
+  const PROP_PART_CLUTTER349 = new Set(["rug", "barrel", "crate", "sack", "books", "keg", "banner", "hay", "pot", "plant", "rubble", "bedroll", "chest"]);
+  function propPart349(prop){ return PROP_PART_LIGHTS349.has(prop) ? "lights" : PROP_PART_CLUTTER349.has(prop) ? "clutter" : "furniture"; }
+  function roomParts349(rec){ const p = (rec && rec.parts) || {}; return { furniture: p.furniture !== false, lights: p.lights !== false, clutter: p.clutter !== false }; }
+  function cbChecked349(id){ const e = $(id); return !e || e.checked; }
+  function panelRoomParts349(){ return { furniture: cbChecked349("roomPartFurniture"), lights: cbChecked349("roomPartLights"), clutter: cbChecked349("roomPartClutter") }; }
+  function applyRoomPartsToPanel349(parts){ const set = (id, v) => { const e = $(id); if (e) e.checked = v !== false; }; set("roomPartFurniture", parts.furniture); set("roomPartLights", parts.lights); set("roomPartClutter", parts.clutter); }
+  function storedRoomParts349(){ try { const p = JSON.parse(localStorage.getItem("apocRoomParts349") || "null"); if (p) return { furniture: p.furniture !== false, lights: p.lights !== false, clutter: p.clutter !== false }; } catch (e) {} return { furniture: true, lights: true, clutter: true }; }
   function furnishRoom(rec){
     const kind = ROOM_KINDS[rec.kind] || ROOM_KINDS.generic;
+    const parts349 = roomParts349(rec);
     const cols = roomCols(), rows = roomRows();
     const rng = mulberry32(roomSeed(rec.id + "|f" + (rec.furnishSeed || 0)));
     const cells = roomInsideCells(rec);
@@ -9473,6 +9499,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     const sorted = [...cells].sort((a, b) => distWall(a) - distWall(b) || rng() - 0.5);
     const items = [];
     for (const [prop, want] of kind.set) {
+      if (!parts349[propPart349(prop)]) continue;
       const d = PROP_DEFS[prop]; if (!d) continue;
       let placedN = 0;
       for (const c of sorted) {
@@ -9504,7 +9531,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     const bbox = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     window.__roomLastBuild = { rawPts: rawPts, bbox: bbox };
     if (bbox.w < 2 || bbox.h < 2) { roomStatus("Room too small — needs at least 2×2 cells."); return null; }
-    const rec = { id: "room-" + newId(), pts, bbox, kind: opts.kind || "generic", theme: opts.theme || "stone", seed: roomSeed(pts.flat().join(",") + "|" + Date.now()), furnishSeed: 0, wallIds: [], doorId: null, windowId: null, created: new Date().toISOString() };
+    const rec = { id: "room-" + newId(), pts, bbox, kind: opts.kind || "generic", theme: opts.theme || "stone", seed: roomSeed(pts.flat().join(",") + "|" + Date.now()), furnishSeed: 0, parts: opts.parts || panelRoomParts349(), wallIds: [], doorId: null, windowId: null, created: new Date().toISOString() };
     /* edges → wall segments; the door edge is split around a 1-cell door */
     const edges = [];
     for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; if (a[0] !== b[0] || a[1] !== b[1]) edges.push([a, b]); }
@@ -9677,6 +9704,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     const rec = selectedRoom(); if (!rec) { roomStatus("Pick a room first."); return; }
     drawItems = drawItems.filter(it => it.roomId !== rec.id);
     rec.furnishSeed = (rec.furnishSeed || 0) + 1;
+    rec.parts = panelRoomParts349();
     rec.kind = ($("roomKind") && $("roomKind").value) || rec.kind;
     const items = furnishRoom(rec);
     for (const it of items) drawItems.push(it);
@@ -9684,6 +9712,20 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     await saveDraw(); renderDraw(); await saveRooms();
     roomStatus(`Re-furnished as ${(ROOM_KINDS[rec.kind] || {}).label || rec.kind} — ${items.length} pieces.`);
   });
+  /* APOC-V349: room part-toggle wiring — with a room picked, a toggle
+     writes THAT room's parts (they ride the rooms row, shared, via
+     saveRooms); with no room picked it sets the per-device default the
+     next built room starts from. Picking a room loads its parts into
+     the toggles (the roomList change listener + loadRooms above). */
+  for (const pid349 of ["roomPartFurniture", "roomPartLights", "roomPartClutter"]) {
+    const pel349 = $(pid349);
+    if (pel349) pel349.addEventListener("change", async () => {
+      const rec = selectedRoom();
+      if (rec) { rec.parts = panelRoomParts349(); await saveRooms(); }
+      else { try { localStorage.setItem("apocRoomParts349", JSON.stringify(panelRoomParts349())); } catch (e) {} }
+    });
+  }
+  { const rl349 = $("roomList"); if (rl349) rl349.addEventListener("change", () => { const rec = selectedRoom(); if (rec) applyRoomPartsToPanel349(roomParts349(rec)); }); }
   const rsBtn = $("roomRestyleBtn"); if (rsBtn) rsBtn.addEventListener("click", async () => {
     const rec = selectedRoom(); if (!rec) { roomStatus("Pick a room first."); return; }
     rec.theme = ($("roomTheme") && $("roomTheme").value) || rec.theme;
@@ -11131,6 +11173,61 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
       if (style === "portcullis") w.style = "portcullis"; else delete w.style;
       const ok = await saveLighting(); renderLighting(); return ok; },
     toggleOn: async src => { src.on = src.on === false; const ok = await saveLighting(); renderLighting(); return ok; }   };
+  /* APOC-V349 (PD-RESIDUE #11): object -> light one-click. A stamp whose
+     asset identity is a fire/light-bearing object (prop key first — the
+     generator's own placeLights mapping: candle->candle preset,
+     fireplace->lantern "Hearth", brazier->torch, campfire->torch — then
+     name/image matches for the shelf sets: candle clusters, sconces,
+     gas lamps, lanterns) can carry ONE attached light: a normal light
+     record in the per-map lighting row carrying ONE additive optional
+     field, stampId, naming the stamp it rides. Attach/detach is the
+     stamp menu item (vttDraw.toggleStampLight, below). The light
+     FOLLOWS the stamp and dies with it: syncStampLights349 runs after
+     every draw save (the choke point every stamp move/delete funnels
+     through — drags land via reorder, deletes via del, room deletes and
+     undo via saveDraw) and re-seats or removes each stampId light.
+     Detach removes only the light; the stamp is untouched. */
+  function stampLightPreset349(it){
+    if (!it || it.type !== "stamp") return null;
+    const byProp = { candle: "candle", fireplace: "lantern", brazier: "torch", campfire: "torch" }[String(it.prop || "")];
+    if (byProp) return byProp;
+    const hay349 = (String(it.prop || "") + " " + String(it.name || "") + " " + String(it.img || "")).toLowerCase();
+    if (/candle/.test(hay349)) return "candle";
+    if (/fireplace|hearth/.test(hay349)) return "lantern";
+    if (/brazier|campfire|torch|sconce/.test(hay349)) return "torch";
+    if (/gaslamp|gas lamp|lantern/.test(hay349)) return "lantern";
+    return null;
+  }
+  function stampLightOf349(it){ if (!it || !it.id) return null; return lightState.lights.find(l => l.stampId && l.stampId === it.id) || null; }
+  async function toggleStampLight349(it){
+    const presetKey = stampLightPreset349(it); if (!presetKey) return false;
+    if (!it.id) await saveDraw();
+    const existing = stampLightOf349(it);
+    if (existing) { lightState.lights = lightState.lights.filter(l => l !== existing); const ok = await saveLighting(); renderLighting(); return ok; }
+    const p349 = LIGHT_PRESETS[presetKey];
+    lightState.lights.push({ id: newId(), name: p349.label, x: it.x, y: it.y, bright: p349.bright, dim: p349.dim, color: p349.color, flame: p349.flame, stampId: it.id });
+    if (!lightState.enabled) { lightState.enabled = true; const le349 = $("lightEnabled"); if (le349) le349.checked = true; }
+    const ok = await saveLighting(); renderLighting(); return ok;
+  }
+  function syncStampLights349(){
+    if (!window.vttDraw || !window.vttDraw.items) return;
+    const items349 = window.vttDraw.items();
+    let changed349 = false;
+    for (const l of [...lightState.lights]) {
+      if (!l.stampId) continue;
+      const host = items349.find(x => x.id === l.stampId);
+      if (!host) { lightState.lights = lightState.lights.filter(x => x !== l); changed349 = true; }
+      else if (l.x !== host.x || l.y !== host.y) { l.x = host.x; l.y = host.y; changed349 = true; }
+    }
+    if (changed349) { renderLighting(); saveLighting().then(ok => { if (ok) renderLighting(); }); }
+  }
+  if (window.vttDraw) {
+    window.vttDraw.toggleStampLight = toggleStampLight349;
+    window.vttDraw.isLightStamp = it => !!stampLightPreset349(it);
+    window.vttDraw.stampLightOf = stampLightOf349;
+  }
+  { const _saveDraw349 = saveDraw; saveDraw = async function(){ const ok349 = await _saveDraw349(); try { syncStampLights349(); } catch (e) {} return ok349; }; }
+  window.__apocPd349 = { propPart: propPart349, roomParts: roomParts349, furnish: rec => furnishRoom(rec), stampLightPreset: stampLightPreset349, syncStampLights: syncStampLights349, genParts: () => ({ ...genParts349 }), setGenParts: p => { genParts349 = { furniture: !p || p.furniture !== false, lights: !p || p.lights !== false, clutter: !p || p.clutter !== false }; } };
   $("lightCancel").addEventListener("click", () => { $("lightForm").hidden = true; lightEditingId = null; });
   $("lightColorBtn").addEventListener("click", () => {
     toggleWheelFor((hex) => {
@@ -11811,6 +11908,15 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
   };
 
   const genKey = id => `vtt_gen_${id}`;
+  /* APOC-V349 (PD-RESIDUE #5): the whole-map generator's parts for the
+     run in flight — set by runGeneration from opts.parts (the Generate
+     panel toggles via the buttons below; all-on when a caller passes
+     none). placeProps gates at its two placement choke points (put for
+     solid props, putDecor for floor decor) on the shared propPart349
+     classification, and placeLights returns nothing when the lights
+     part is off. Gating never consumes RNG, so a fixed seed + fixed
+     toggles stays deterministic. */
+  let genParts349 = { furniture: true, lights: true, clutter: true };
   const genStatusEl = $("genStatus");
 
   /* APOC-V323: time-sliced generation. genSlicer() hands back null while
@@ -11907,6 +12013,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     }
     function put(key, x, y, rot){
       rot = rot || 0;
+      if (!genParts349[propPart349(key)]) return null;
       const [w, h] = dims(key, rot);
       for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) occupied.add(ck(xx, yy));
       const rec = { prop: key, gx: x + (w - 1) / 2, gy: y + (h - 1) / 2, x, y, w, h, fw: w, fh: h, rot };
@@ -11915,6 +12022,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     }
     function putDecor(key, x, y, rot){
       rot = rot || 0;
+      if (!genParts349[propPart349(key)]) return null;
       const [w, h] = dims(key, rot), d = PROP_DEFS[key];
       for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) {
         if (xx < 0 || yy < 0 || xx >= cols || yy >= rows || !L.grid[yy][xx] || L.doorCells.has(ck(xx, yy))) return null;
@@ -12122,6 +12230,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
   }
 
   function placeLights(L, typeKey, cols, rows, props){
+    if (!genParts349.lights) return [];
     const lights = [];
     const add = (presetKey, name, gx, gy) => {
       const p = LIGHT_PRESETS[presetKey];
@@ -12355,6 +12464,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     if (opts.onProgress) opts.onProgress(0.12);
     if (!L.walls.length && typeKey !== "forest" && !L.rooms.length && typeKey !== "cave") throw new Error("layout came up empty");
     const rng = mulberry32(seed ^ 0x51ab);
+    genParts349 = { furniture: !opts.parts || opts.parts.furniture !== false, lights: !opts.parts || opts.parts.lights !== false, clutter: !opts.parts || opts.parts.clutter !== false };
     const props = await placeProps(L, typeKey, cols, rows, rng);
     if (opts.onProgress) opts.onProgress(0.2);
     const lights = placeLights(L, typeKey, cols, rows, props);
@@ -12384,7 +12494,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
         size: d.fw, rot: p.rot || 0, sym: "", color: d.color === "gold" ? "amber" : d.color, layer: "shared", gm: false,
         prop: p.prop, fw: p.fw || d.fw, fh: p.fh || d.fh };
     });
-    const genData = { v: 1, type: typeKey, theme: themeKey, size: sizeKey, cols, rows, seed, notes: opts.notes || "",
+    const genData = { v: 1, type: typeKey, theme: themeKey, size: sizeKey, cols, rows, seed, parts: { ...genParts349 }, notes: opts.notes || "",
       wallH, rooms: L.rooms, props: props.filter(p => !p.floorDecor).map(p => ({ prop: p.prop, gx: p.gx, gy: p.gy, fw: p.fw, fh: p.fh, rot: p.rot || 0 })),
       created: new Date().toISOString(), bakedLighting: true };
     const suffix = `_${id}`;
@@ -12427,6 +12537,16 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     return { id, name, shared, regOk, walls: walls.length, doors: L.doors.length, lights: lights.length, props: stampItems.length, rooms: L.rooms.length };
   }
 
+  /* APOC-V349: generator part toggles — the panel state is the config;
+     it also persists per-device (localStorage apocGenParts349) and is
+     recorded on each generated map's genData.parts. */
+  function panelGenParts349(){ return { furniture: cbChecked349("genPartFurniture"), lights: cbChecked349("genPartLights"), clutter: cbChecked349("genPartClutter") }; }
+  function applyGenPartsToPanel349(parts){ const set = (id, v) => { const e = $(id); if (e) e.checked = v !== false; }; set("genPartFurniture", parts.furniture); set("genPartLights", parts.lights); set("genPartClutter", parts.clutter); }
+  try { const gp349 = JSON.parse(localStorage.getItem("apocGenParts349") || "null"); if (gp349) applyGenPartsToPanel349(gp349); } catch (e) {}
+  for (const gid349 of ["genPartFurniture", "genPartLights", "genPartClutter"]) {
+    const gel349 = $(gid349);
+    if (gel349) gel349.addEventListener("change", () => { try { localStorage.setItem("apocGenParts349", JSON.stringify(panelGenParts349())); } catch (e) {} });
+  }
   $("genType").addEventListener("change", () => {
     const t = GEN_TYPES[$("genType").value];
     if (t && GEN_THEMES[t.theme]) $("genTheme").value = t.theme;
@@ -12438,7 +12558,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     try {
       let lastPct = -1;
       const r = await runGeneration({ type: $("genType").value, theme: $("genTheme").value, size: $("genSize").value,
-        notes: $("genNotes").value.trim(), seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000),
+        notes: $("genNotes").value.trim(), seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000), parts: panelGenParts349(),
         onProgress: f => { const pct = Math.floor(f * 100); if (pct !== lastPct) { lastPct = pct; genStatusEl.textContent = "Generating… " + pct + "%"; } } });
       genStatusEl.textContent = `"${r.name}" generated and loaded: ${r.rooms} rooms, ${r.walls} wall/door segments (${r.doors} doors), ${r.props} props, ${r.lights} lights — dynamic lighting is on for it.${r.shared ? "" : " (Floor image lives on this device only — the shared upload didn't go through.)"}${r.regOk === false ? " (The Maps repository save didn't go through — the map works here, but may not list for everybody yet.)" : ""}`;
       { const oldB = document.getElementById("genWalk3dBtn"); if (oldB) oldB.remove();
@@ -12460,7 +12580,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     try {
       let lastPct = -1;
       const r = await runGeneration({ id: currentMapId, name: curName, type: gd.type, theme: gd.theme, size: gd.size || "medium",
-        notes: gd.notes || "", seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000),
+        notes: gd.notes || "", seed: (Date.now() % 2000000000) + Math.floor(Math.random() * 100000), parts: panelGenParts349(),
         onProgress: f => { const pct = Math.floor(f * 100); if (pct !== lastPct) { lastPct = pct; genStatusEl.textContent = "Re-rolling the layout… " + pct + "%"; } } });
       genStatusEl.textContent = `Re-rolled "${r.name}": ${r.rooms} rooms, ${r.walls} wall/door segments (${r.doors} doors), ${r.props} props, ${r.lights} lights.`;
     } catch (e) { genStatusEl.textContent = "Re-roll failed: " + (e && e.message || e); }
@@ -13402,7 +13522,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0240";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0320";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -15401,11 +15521,18 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       return { title: o.name || "Token", items: ti };
     }
     if (hit.type === "light") {
-      return { title: o.name || "Light", items: [
+      var li349 = [
         { label: "Edit light", fn: function(){ window.vttLights.openEditor(o); } },
-        { label: o.on === false ? "Turn light on" : "Turn light off", fn: function(){ window.vttLights.toggleOn(o); } },
-        { label: "Delete light", danger: true, fn: function(){ if (confirm("Remove the light \"" + (o.name || "light") + "\"?")) window.vttLights.del(o); } }
-      ] };
+        { label: o.on === false ? "Turn light on" : "Turn light off", fn: function(){ window.vttLights.toggleOn(o); } }
+      ];
+      /* APOC-V349 (PD-RESIDUE #11): an attached light covers its stamp's
+         centre, so the lit object's right-click lands HERE, on the light
+         menu — Detach light rides this menu too (it calls the same
+         toggle as the stamp menu's item), or the one-click detach would
+         be unreachable on a lit object. */
+      if (gm() && o.stampId && window.vttDraw.toggleStampLight) li349.push({ label: "Detach light", fn: function(){ var st349 = window.vttDraw.items().find(function(x){ return x.id === o.stampId; }); if (st349) window.vttDraw.toggleStampLight(st349); } });
+      li349.push({ label: "Delete light", danger: true, fn: function(){ if (confirm("Remove the light \"" + (o.name || "light") + "\"?")) window.vttLights.del(o); } });
+      return { title: o.name || "Light", items: li349 };
     }
     if (hit.type === "wall") {
       var wi = [];
@@ -15431,6 +15558,10 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
          Spring trap / Reset trap rides the draw save path. */
       var isTrap348 = o.type === "stamp" && typeof window.__apocIsTrapStamp === "function" && window.__apocIsTrapStamp(o);
       if (isTrap348 && gm()) di.push({ label: o.trapState === "sprung" ? "Reset trap" : "Spring trap", fn: function(){ window.vttDraw.toggleTrap(o); } });
+      /* APOC-V349 (PD-RESIDUE #11): a light-bearing stamp carries its
+         one-click light on this same GM menu — Attach light when it has
+         none, Detach light when it does. */
+      if (gm() && window.vttDraw.isLightStamp && window.vttDraw.isLightStamp(o)) di.push({ label: window.vttDraw.stampLightOf(o) ? "Detach light" : "Attach light", fn: function(){ window.vttDraw.toggleStampLight(o); } });
       di.push({ label: "Delete " + nm.toLowerCase(), danger: true, fn: function(){ if (confirm("Delete this " + nm.toLowerCase() + " for everybody?")) window.vttDraw.del(o); } });
       return { title: isTrap348 ? (o.name || "Trap") : nm, items: di };
     }
