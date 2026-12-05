@@ -1961,13 +1961,133 @@ body.map-expanded .stage-row{display:contents}
     return Math.round(target < fl ? fl : target);
   }
   function stageTarget(){ var h = computeTarget(); if (h != null) lastTarget = h; return h; }
+  /* APOC-V335 (v3.35, land352): THE EXPANDED WIDTH — the owner's fifth
+     duty, same model as the stage height (one writer, applied at
+     mutation time, removed the moment the mode ends). Convicted in
+     Pass-2 audits B (E1) and D (D-F3): in expanded mode the map-fit
+     script clears #apocMap's inline width (the map-size record's
+     1208px) by design, and with nothing sizing it the .map-side flex
+     child shrink-wraps to its 2px min-content under the saved
+     manual-width layout (.page.man-w .map-side{flex:0 0 auto}) —
+     the expanded stage grew to full screen while the map inside it
+     collapsed to a 2px sliver and the Leaflet Exit control landed
+     off-viewport at x=-65. The owner therefore holds the side open
+     while — and only while — the page is in expanded mode (never in
+     fullscreen / map-fs / displaying, whose geometry is untouched):
+     it sets the side's inline flex to the stage-filling
+     "1 1 auto" (the side's own normal-mode flex value), so the side
+     takes the expanded stage's full width and the block-level map,
+     its inline width cleared, fills the side by ordinary layout.
+     On exit the inline flex is removed again, restoring the exact
+     pre-expand geometry: the map-size record, the layout record and
+     every other seat are never read or written by this duty. */
+  var side314 = stage ? stage.querySelector(".map-side") : null;
+  var expOwned314 = false;
+  /* The expanded duty also guards the VIEW across the resize: a real
+     container resize makes Leaflet re-anchor the centre by integer
+     pixels (invalidateSize pans by the rounded half-delta), so a
+     plain expand->exit round trip leaves the centre — and, once the
+     user has touched the map, the saved view record — shifted by
+     ~1px per cycle, accumulating. On entry the owner snapshots the
+     live centre/zoom; on exit, if Shaun did not himself pan/zoom
+     while expanded (a movestart after the entry grace window, or
+     any zoom change, marks the view as his) and the settled centre
+     sits within quantization distance (<=4px-equivalent) of the
+     snapshot, it re-asserts the snapshot once, after the exit
+     geometry has settled. A deliberate move is never overridden:
+     the guard only ever cancels resize rounding. */
+  var expView314 = null, expMoved314 = false, expEntryT314 = 0, expListen314 = false;
+  var VIEWKEY314 = "apocVttViewV1";
+  function expWatch314(){
+    if (expListen314) return;
+    var m = window.map; if (!m || !m.on) return;
+    expListen314 = true;
+    m.on("movestart", function(){ if (expOwned314 && Date.now() - expEntryT314 > 1200) expMoved314 = true; });
+    m.on("zoomend", function(){
+      if (!expOwned314 || !expView314) return;
+      try { if (Math.abs(m.getZoom() - expView314.z) > 1e-9) expMoved314 = true; } catch(e) {}
+    });
+  }
+  function expandedActive314(){
+    return document.body.classList.contains("map-expanded") &&
+      !document.fullscreenElement &&
+      !document.body.classList.contains("map-fs") &&
+      !document.body.classList.contains("displaying");
+  }
+  function applyExpanded314(){
+    if (!side314) return;
+    if (!expOwned314){
+      side314.style.setProperty("flex", "1 1 auto"); expOwned314 = true; stats.stageWrites++;
+      expMoved314 = false; expEntryT314 = Date.now(); expView314 = null;
+      try {
+        var m0 = window.map;
+        if (m0 && m0.getCenter){
+          var c0 = m0.getCenter();
+          var sel0 = document.getElementById("mapSelect");
+          var rec0 = null; try { rec0 = LS.getItem(VIEWKEY314); } catch(e) {}
+          expView314 = { c: [c0.lat, c0.lng], z: m0.getZoom(), id: sel0 ? sel0.value : null, rec: rec0 };
+        }
+        expWatch314();
+      } catch(e) {}
+    }
+    try { if (window.map && window.map.invalidateSize) window.map.invalidateSize({ pan: false }); } catch(e) {}
+  }
+  function clearExpanded314(){
+    if (!expOwned314 || !side314) return;
+    side314.style.removeProperty("flex"); expOwned314 = false;
+    var snap = expView314, moved = expMoved314;
+    expView314 = null; expMoved314 = false;
+    if (!snap || moved) return;
+    /* Re-assert the entry centre once the exit geometry has settled
+       (the fit pass lands at ~60ms, setExpanded's invalidate at
+       ~280ms): any remaining drift is resize rounding, because the
+       moved flag says Shaun never drove the view while expanded. */
+    setTimeout(function(){
+      if (expandedActive314() || expMoved314) return;
+      try {
+        var m = window.map; if (!m || !m.getCenter) return;
+        if (Math.abs(m.getZoom() - snap.z) > 1e-9) return;
+        var c = m.getCenter();
+        if (c.lat !== snap.c[0] || c.lng !== snap.c[1]) m.setView(snap.c, snap.z, { animate: false });
+      } catch(e) {}
+    }, 500);
+    /* And the saved view RECORD returns to its entry bytes: a
+       saveView landing anywhere in the expand/exit window may have
+       persisted a resize-shifted centre (its 300ms debounce can fire
+       after the centre re-assert above). Only this map's own entry
+       is restored, only when every other map's entry is untouched,
+       and only when Shaun never drove the view while expanded. */
+    setTimeout(function(){
+      if (expandedActive314() || expMoved314) return;
+      try {
+        var cur = LS.getItem(VIEWKEY314);
+        if (cur === snap.rec) return;
+        var a = null, b = null;
+        try { a = JSON.parse(snap.rec || "null"); } catch(e) {}
+        try { b = JSON.parse(cur || "null"); } catch(e) {}
+        if (snap.rec == null){
+          if (!b || typeof b !== "object" || !snap.id || !(snap.id in b)) return;
+          delete b[snap.id];
+          if (Object.keys(b).length) LS.setItem(VIEWKEY314, JSON.stringify(b)); else LS.removeItem(VIEWKEY314);
+          return;
+        }
+        if (!a || !b || typeof a !== "object" || typeof b !== "object") return;
+        var keys = {}; Object.keys(a).forEach(function(k){ keys[k] = 1; }); Object.keys(b).forEach(function(k){ keys[k] = 1; });
+        for (var k in keys){ if (k === snap.id) continue; if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) return; }
+        if (JSON.stringify(a[snap.id]) === JSON.stringify(b[snap.id])) return;
+        LS.setItem(VIEWKEY314, snap.rec);
+      } catch(e) {}
+    }, 1400);
+  }
   function applyStage(){
     if (!panel || !stage) return;
     if (dragActive314){ deferred314 = true; return; } /* drag shield: no geometry writes mid-drag */
     if (stoodDown()){
       if (owned){ stage.style.removeProperty("height"); stage.style.removeProperty("flex"); owned = false; }
+      if (expandedActive314()) applyExpanded314(); else clearExpanded314();
       return;
     }
+    clearExpanded314();
     var h = computeTarget(); if (h == null) return;
     lastTarget = h;
     if (!owned){ stage.style.setProperty("flex", "0 0 auto", "important"); owned = true; }
@@ -2150,6 +2270,11 @@ body.map-expanded .stage-row{display:contents}
       }).observe(document.body, { childList: true, subtree: true });
     } catch(e) {}
     document.addEventListener("click", function(){ scheduleStage(); setTimeout(scheduleStage, 350); }, true);
+    /* APOC-V335: the expanded duty keys off the body class itself —
+       observe it so the width is applied/removed in the same mutation
+       checkpoint as the class flip (Expand click, Exit click, Escape,
+       the fullscreenchange exit path), not on some later event. */
+    try { new MutationObserver(function(){ if (bootPhase) scheduleStage(); else applyStage(); }).observe(document.body, { attributes: true, attributeFilter: ["class"] }); } catch(e) {}
     window.addEventListener("resize", function(){ applyStage(); scheduleStage(); });
     document.addEventListener("fullscreenchange", function(){ setTimeout(applyStage, 80); });
     /* APOC-V314 FIX 2, second half (same probe459 conviction): the
@@ -2304,6 +2429,7 @@ body.map-expanded .stage-row{display:contents}
     ownerStore: function(){ return store; },
     stageTarget: stageTarget,
     stageHeight: function(){ return lastTarget; },
+    expandedOwned: function(){ return expOwned314; }, /* APOC-V335 */
     applyStage: applyStage,
     cardEvaluate: function(){ cardEvaluate(false); },
     cardDocked: function(){ return docked; }
@@ -12958,7 +13084,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1240";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1345";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
