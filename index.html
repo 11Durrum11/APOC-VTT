@@ -852,6 +852,9 @@ body.map-expanded .stage-row{display:contents}
               </label>
               <button type="button" class="btn" id="tdQualityBtn" title="High / performance quality">Quality: High</button>
               <button type="button" class="btn" id="tdShotBtn" title="Save the current 3D view as a PNG">Save image</button>
+              <button type="button" class="btn" id="tdTourBtn" aria-pressed="false" title="Orbit tour — the camera circles the scene on its own">Orbit tour</button>
+              <button type="button" class="btn" id="tdRecBtn" aria-pressed="false" title="Record the 3D view as a video (WebM where the browser supports it)">Record</button>
+            
             </span>
             <span class="td-hint" id="tdStatus"></span>
           </div>
@@ -1321,6 +1324,13 @@ body.map-expanded .stage-row{display:contents}
           </div>
         </div>
       </div>
+    </div>
+    <div class="map-tools" id="exportsRow353">
+      <button type="button" class="btn" id="uvttExportBtn">Export .dd2vtt</button>
+      <span class="field" style="flex:0 1 auto"><label for="printPaperSel">Print paper</label><select id="printPaperSel"><option value="a4">A4</option><option value="a3">A3</option><option value="letter">Letter</option><option value="tabloid">Tabloid</option></select></span>
+      <span class="field" style="flex:0 1 auto"><label for="printDpiSel">Print DPI</label><select id="printDpiSel"><option value="150">150 DPI</option><option value="300" selected>300 DPI</option></select></span>
+      <button type="button" class="btn" id="printExportBtn">Print-size PNG</button>
+      <span class="muted small" id="exportStatus353"></span>
     </div>
     <div class="lib-panel" id="tplLib" hidden>
       <p class="lib-head">Bursts — radius</p>
@@ -13973,10 +13983,181 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     }
   }, 3000);
 
+  /* ================= APOC-V353 (land370, DA-parity phase PH): EXPORTS —
+     .dd2vtt export, cinematic video capture, print-size image export.
+     Every export is READ-ONLY: nothing in this module writes to any
+     store; the exports read the live lighting state and the current
+     map's image and produce downloads. ================= */
+  (function () {
+    "use strict";
+    var R4 = function (v) { return Math.round(v * 10000) / 10000; };
+    var PAPERS353 = { a4: { label: "A4", w: 297, h: 210 }, a3: { label: "A3", w: 420, h: 297 }, letter: { label: "Letter", w: 279.4, h: 215.9 }, tabloid: { label: "Tabloid", w: 431.8, h: 279.4 } };   /* mm, landscape */
+    function printDims353(paper, dpi) { var p = PAPERS353[String(paper || "a4").toLowerCase()] || PAPERS353.a4; var d = Number(dpi) > 0 ? Number(dpi) : 300; return { w: Math.round(p.w * d / 25.4), h: Math.round(p.h * d / 25.4) }; }
+    function setStatus353(t) { var el = document.getElementById("exportStatus353"); if (el) el.textContent = t; }
+    function dl353(url, name) { var a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { try { a.remove(); } catch (e) {} }, 400); }
+    function gridPt353(x, y, sx, sy) { return { x: R4(x / 100 * sx), y: R4(y / 100 * sy) }; }
+    /* The map image as base64 (the format's image field) when the page
+       can fetch it; null when it cannot — the export then goes out
+       geometry-only and the status says so. Never a fabricated image. */
+    function fetchImageB64_353() {
+      var def = MAPS[currentMapId] || {};
+      var url = def.img || "";
+      if (!url) return Promise.resolve(null);
+      return fetch(url).then(function (r) { if (!r.ok) throw new Error("fetch " + r.status); return r.blob(); }).then(function (blob) {
+        return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { var s = String(fr.result || ""); var i = s.indexOf(","); res(i >= 0 ? s.slice(i + 1) : (s || null)); }; fr.onerror = function () { res(null); }; fr.readAsDataURL(blob); });
+      }).catch(function () { return null; });
+    }
+    /* Percent-space lighting state -> UVTT grid units: the reverse of
+       convertDd2vtt. map_size = MW/CELL x MH/CELL, pixels_per_grid =
+       CELL, origin 0,0. Walls -> line_of_sight segments; doors AND
+       windows -> portals (bounds + midpoint position + rotation +
+       closed = !open; windows carry type:"window", the marker the
+       existing importer itself honours, so a window round-trips as a
+       window); lights -> { position, range = dim / feetPerSquare,
+       intensity 1, color as AARRGGBB, shadows }. Grid coords rounded
+       to 4 decimals (the format's own quantization). */
+    function buildUvtt353(withImage) {
+      var def = MAPS[currentMapId] || {};
+      var cell = CELL > 0 ? CELL : (def.cell || 60);
+      var sx = MW / cell, sy = MH / cell;
+      var st = window.vttLights.state();
+      var los = [], portals = [], lights = [];
+      (st.walls || []).forEach(function (w) {
+        var a = gridPt353(w.a[0], w.a[1], sx, sy), b = gridPt353(w.b[0], w.b[1], sx, sy);
+        if (w.kind === "door" || w.kind === "window") {
+          var portal = { position: { x: R4((a.x + b.x) / 2), y: R4((a.y + b.y) / 2) }, rotation: Math.atan2(b.y - a.y, b.x - a.x), bounds: [a, b], closed: !w.open, freestanding: false };
+          if (w.kind === "window") portal.type = "window";
+          portals.push(portal);
+        } else los.push([a, b]);
+      });
+      var fps = feetPerSquare > 0 ? feetPerSquare : 5;
+      (st.lights || []).forEach(function (L) {
+        var hex = String(L.color || "#ffc46b").replace(/^#/, "").toLowerCase();
+        hex = /^[0-9a-f]{6}$/.test(hex) ? "ff" + hex : "ffffc46b";
+        lights.push({ position: gridPt353(L.x, L.y, sx, sy), range: R4((Number(L.dim) || 0) / fps), intensity: 1, color: hex, shadows: true });
+      });
+      var uvtt = { format: 0.3, resolution: { map_origin: { x: 0, y: 0 }, map_size: { x: sx, y: sy }, pixels_per_grid: cell }, line_of_sight: los, portals: portals, lights: lights, environment: { baked_lighting: false, ambient_light: "ffffffff" } };
+      if (!withImage) return Promise.resolve({ uvtt: uvtt, embedded: false });
+      return fetchImageB64_353().then(function (b64) {
+        if (b64) { uvtt.image = b64; return { uvtt: uvtt, embedded: true }; }
+        return { uvtt: uvtt, embedded: false };
+      });
+    }
+    var X353 = { last: null };
+    function exportDd2vtt353() {
+      return buildUvtt353(true).then(function (r) {
+        var name = "apoc-" + (currentMapId || "map") + ".dd2vtt";
+        var blob = new Blob([JSON.stringify(r.uvtt)], { type: "application/json" });
+        var url = URL.createObjectURL(blob);
+        var status = r.embedded ? ("Exported " + name + " — map image embedded.") : ("Exported " + name + " — geometry-only: the map image could not be fetched, so no image is embedded.");
+        X353.last = { kind: "dd2vtt", name: name, embedded: r.embedded, size: blob.size, url: url, status: status };
+        setStatus353(status);
+        dl353(url, name);
+        return { embedded: r.embedded, uvtt: r.uvtt, status: status };
+      });
+    }
+    function loadImg353(url) { return new Promise(function (res, rej) { var im = new Image(); im.crossOrigin = "anonymous"; im.onload = function () { res(im); }; im.onerror = function () { rej(new Error("image load failed")); }; im.src = url; }); }
+    /* Print-size export: the map image fitted (aspect preserved,
+       centred, white page) onto a canvas of exactly paper x DPI
+       pixels. If the native resolution is below the requested size,
+       the status states the upscale fact and the native size — no
+       detail is ever invented. */
+    function exportPrint353() {
+      var paperSel = document.getElementById("printPaperSel"), dpiSel = document.getElementById("printDpiSel");
+      var paperKey = paperSel ? paperSel.value : "a4";
+      var dpi = dpiSel ? Number(dpiSel.value) : 300;
+      var paper = PAPERS353[paperKey] || PAPERS353.a4;
+      var dims = printDims353(paperKey, dpi);
+      var def = MAPS[currentMapId] || {};
+      return loadImg353(def.img || "").then(function (im) {
+        var nw = im.naturalWidth, nh = im.naturalHeight;
+        var cv = document.createElement("canvas"); cv.width = dims.w; cv.height = dims.h;
+        var cx2 = cv.getContext("2d");
+        cx2.fillStyle = "#ffffff"; cx2.fillRect(0, 0, dims.w, dims.h);
+        var scale = Math.min(dims.w / nw, dims.h / nh);
+        var dw = Math.round(nw * scale), dh = Math.round(nh * scale);
+        cx2.drawImage(im, Math.round((dims.w - dw) / 2), Math.round((dims.h - dh) / 2), dw, dh);
+        var upscaled = scale > 1;
+        var status = upscaled ? ("Printed " + paper.label + " at " + dpi + " DPI — upscaled to fit — no detail added (native " + nw + "×" + nh + ").") : ("Printed " + paper.label + " at " + dpi + " DPI from the native " + nw + "×" + nh + " map image.");
+        return new Promise(function (res) { cv.toBlob(function (blob) {
+          if (!blob) { setStatus353("Print export failed — the browser could not encode the page image."); res({ status: "failed" }); return; }
+          var url = URL.createObjectURL(blob);
+          var name = "apoc-" + (currentMapId || "map") + "-print-" + paperKey + "-" + dpi + ".png";
+          X353.last = { kind: "print", paper: paper.label, dpi: dpi, w: dims.w, h: dims.h, upscaled: upscaled, status: status, size: blob.size, url: url, name: name };
+          setStatus353(status);
+          dl353(url, name);
+          res(X353.last);
+        }, "image/png"); });
+      }).catch(function () { var status = "Print export failed — the map image could not be loaded."; setStatus353(status); return { status: status }; });
+    }
+    /* Cinematic capture: the Orbit tour drives the SHIPPED camera
+       (TD.cam.az advanced on a 50 ms tick; TD._glide/camCur cleared —
+       no second camera system). Recording is MediaRecorder with a
+       feature-detected mime (WebM/VP8 first, then VP9, plain WebM,
+       MP4 only where the browser natively supports it), auto-stops
+       at a 60-second cap, and downloads the blob. Capture runs
+       through a mirror canvas pumped at 10 fps and capped at 960 px
+       wide (direct WebGL captureStream starves the encoder on
+       software renderers; the mirror carries the same frames —
+       preserveDrawingBuffer is on — at a cost any machine can
+       encode). Recording writes nothing to any store. */
+    var cine353 = { touring: false, recording: false, _tourT: null, _rec: null, _chunks: [], _pump: null, _t0: 0, _autoStop: null };
+    function cineMime353() { if (typeof MediaRecorder === "undefined") return ""; var cands = ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm", "video/mp4"]; for (var i = 0; i < cands.length; i++) { try { if (MediaRecorder.isTypeSupported(cands[i])) return cands[i]; } catch (e) {} } return ""; }
+    function tourStep353() { var TD = window.__apoc3d; if (!TD || !TD.active || !TD.cam) { stopTour353(); return; } TD._glide = 0; TD.camCur = null; TD.cam.az += 0.0045; }
+    function startTour353() { if (cine353.touring) return; cine353.touring = true; var b = document.getElementById("tdTourBtn"); if (b) { b.setAttribute("aria-pressed", "true"); b.classList.add("primary"); } cine353._tourT = setInterval(tourStep353, 50); }
+    function stopTour353() { cine353.touring = false; if (cine353._tourT) { clearInterval(cine353._tourT); cine353._tourT = null; } var b = document.getElementById("tdTourBtn"); if (b) { b.setAttribute("aria-pressed", "false"); b.classList.remove("primary"); } }
+    function finishRec353(mime) {
+      if (!cine353.recording) return; cine353.recording = false;
+      var blob = new Blob(cine353._chunks, { type: (mime || "video/webm").split(";")[0] });
+      var url = URL.createObjectURL(blob);
+      var name = "apoc-" + (currentMapId || "map") + "-3d." + (mime && mime.indexOf("mp4") >= 0 ? "mp4" : "webm");
+      X353.last = { kind: "video", name: name, size: blob.size, mime: blob.type || mime, secs: Math.round((Date.now() - cine353._t0) / 100) / 10, url: url };
+      dl353(url, name);
+      var b = document.getElementById("tdRecBtn"); if (b) { b.textContent = "Record"; b.setAttribute("aria-pressed", "false"); b.classList.remove("primary"); }
+      cine353._rec = null; cine353._chunks = [];
+    }
+    function stopRec353() {
+      if (cine353._autoStop) { clearTimeout(cine353._autoStop); cine353._autoStop = null; }
+      if (cine353._pump) { clearInterval(cine353._pump); cine353._pump = null; }
+      if (cine353._rec && cine353._rec.state !== "inactive") { try { cine353._rec.stop(); } catch (e) { finishRec353(cineMime353()); } }
+    }
+    function startRec353() {
+      var TD = window.__apoc3d;
+      if (!TD || !TD.active || !TD.renderer || typeof MediaRecorder === "undefined") return;
+      var mime = cineMime353(); if (!mime) return;
+      var src = TD.renderer.domElement;
+      var mw = Math.min(960, src.width || 960), mh = Math.max(2, Math.round(mw * (src.height || 540) / (src.width || 960)));
+      var mirror = document.createElement("canvas"); mirror.width = mw; mirror.height = mh;
+      var mctx = mirror.getContext("2d");
+      var draw = function () { try { mctx.drawImage(src, 0, 0, mw, mh); } catch (e) {} };
+      draw();
+      var rec;
+      try { rec = new MediaRecorder(mirror.captureStream(10), { mimeType: mime, videoBitsPerSecond: 4000000 }); } catch (e) { return; }
+      cine353._chunks = []; cine353._rec = rec; cine353.recording = true; cine353._t0 = Date.now();
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) cine353._chunks.push(e.data); };
+      rec.onstop = function () { finishRec353(mime); };
+      cine353._pump = setInterval(draw, 100);
+      rec.start(250);
+      var b = document.getElementById("tdRecBtn"); if (b) { b.textContent = "Stop recording"; b.setAttribute("aria-pressed", "true"); b.classList.add("primary"); }
+      cine353._autoStop = setTimeout(function () { if (cine353.recording) stopRec353(); }, 60000);
+    }
+    X353.buildUvtt = buildUvtt353;
+    X353.exportDd2vtt = exportDd2vtt353;
+    X353.printDims = printDims353;
+    X353.exportPrint = exportPrint353;
+    X353.cine = cine353;
+    X353.cineMime = cineMime353;
+    window.__apocExports353 = X353;
+    var ub353 = document.getElementById("uvttExportBtn"); if (ub353) ub353.addEventListener("click", function () { exportDd2vtt353(); });
+    var pb353 = document.getElementById("printExportBtn"); if (pb353) pb353.addEventListener("click", function () { exportPrint353(); });
+    var tb353 = document.getElementById("tdTourBtn"); if (tb353) tb353.addEventListener("click", function () { if (cine353.touring) stopTour353(); else startTour353(); });
+    var rb353 = document.getElementById("tdRecBtn"); if (rb353) rb353.addEventListener("click", function () { if (cine353.recording) stopRec353(); else startRec353(); });
+  })();
+
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0417";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0452";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
