@@ -12204,7 +12204,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     const TD = { active: false, renderer: null, scene: null, camera: null, root: null, rot: 0,
     tokenObjs: {}, texCache: {}, cam: { az: 0.85, el: 0.92, dist: 34, tx: 10, tz: 7 },
     view: "orbit", fp: { x: 0, z: 0, yaw: 0, pitch: 0 },
-    savedView: null, sig: "", poll: 0, drag: null, keys: {}, following: false, counts: {}, localSetAt: 0, genData: null };
+    savedView: null, sig: "", poll: 0, drag: null, keys: {}, following: false, counts: {}, localSetAt: 0, genData: null, entering: false, enterCancel: false };
   window.__apoc3d = TD;
   const TD_CAPS = { walls: 600, props: 400, tokens: 200, pointLights: 8 };
   /* APOC-DA3D: scene prefs — per-device and view-only (never shared) */
@@ -12868,6 +12868,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
   }
   async function enter3D(fromRemote){
     if (TD.active) return;
+    if (TD.entering) { if (!fromRemote) TD.enterCancel = true; return; }
     if (!window.THREE) { if (tdStatusEl()) tdStatusEl().textContent = "The 3D library could not load — check the connection and refresh."; return; }
     if (!TD.renderer) {
       TD.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });       TD.renderer.setPixelRatio(TD.prefs.quality === "performance" ? 1 : Math.min(window.devicePixelRatio || 1, 2));
@@ -12883,13 +12884,16 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     sun.castShadow = true; sun.shadow.mapSize.set(TD.prefs.quality === "performance" ? 1024 : 2048, TD.prefs.quality === "performance" ? 1024 : 2048);     sun.shadow.camera.near = 5; sun.shadow.camera.far = 220; sun.shadow.bias = -0.0006;
     TD.sun = sun; TD.scene.add(sun);
     tdApplyMood(); tdApplyQuality();     TD.savedView = { c: map.getCenter(), z: map.getZoom() };
+    TD.entering = true; TD.enterCancel = false;
+    if (!fromRemote) TD.localSetAt = Date.now();
     await tdLoadGenData();
+    if (TD.enterCancel) { TD.entering = false; TD.enterCancel = false; TD.localSetAt = Date.now(); return; }
     tdBuildStatic();
     TD.sig = tdSignature();
     $("apocMap").hidden = true;
     $("tdWrap").hidden = false;
     $("view3dBtn").textContent = "2D view";
-    TD.active = true;
+    TD.active = true; TD.entering = false;
     tdResize();
     const loop = () => {
       if (!TD.active) return;
@@ -13070,10 +13074,13 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
   $("tdBackBtn").addEventListener("click", () => exit3D(false));
     TD.poll = setInterval(async () => {
     if (db && Date.now() - TD.localSetAt > 4000) {
+      const stamp0 = TD.localSetAt;
       const { data } = await db.from(SETTINGS_TABLE).select("value").eq("key", "vtt_view3d").maybeSingle();
       const v = data && data.value;
-      if (v && v.on && v.mapId === currentMapId && !TD.active) enter3D(true);
-      else if (TD.active && (!v || !v.on || v.mapId !== currentMapId)) exit3D(true);
+      if (!TD.entering && TD.localSetAt === stamp0) {
+        if (v && v.on && v.mapId === currentMapId && !TD.active) enter3D(true);
+        else if (TD.active && (!v || !v.on || v.mapId !== currentMapId)) exit3D(true);
+      }
     }
     if (TD.active && TD.scene) {
       const s = tdSignature();
@@ -13084,7 +13091,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1345";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1445";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
