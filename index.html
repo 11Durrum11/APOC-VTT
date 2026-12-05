@@ -10776,11 +10776,29 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     };
     requestAnimationFrame(step);
   }
+  /* APOC-V343 (land360) — DOOR DOUBLE-FIRE FIX. One physical tap used to
+     reach toggleDoor twice: the map mouseup door-armed branch toggles the
+     nearest door, and the same tap's DOM click then fired this hit line's
+     own click handler (no guard) — net zero state change, 2 writes. Any
+     armed-tool press landing on a doorway (light placement included)
+     flipped the door the same way. Dedupe by tap, not by route: an armed
+     press marks the tap handled (doorHitSuppress360, consumed by the hit
+     click that belongs to that same tap), the door-armed mouseup toggle
+     marks its own tap too, and the hit click skips whenever a tool is
+     armed or its tap was already handled. The unarmed hit-line click —
+     no armed press before it — still toggles exactly once. */
+  let doorHitSuppress360 = { id: null, until: 0 };
+  function suppressDoorHit360(id){ doorHitSuppress360 = { id: id || null, until: Date.now() + 1000 }; }
+  function doorHitSuppressed360(w){
+    if (typeof armedMode !== "undefined" && armedMode) return true;
+    if (doorHitSuppress360.until && Date.now() <= doorHitSuppress360.until && (!doorHitSuppress360.id || doorHitSuppress360.id === (w && w.id))) { doorHitSuppress360 = { id: null, until: 0 }; return true; }
+    return false;
+  }
   function addDoorHit(a, b, w, vis){
     const hit = L.polyline([a, b], { pane: "layerGm", color: "#ffffff", weight: 12, opacity: 0, interactive: true });
     hit.on("mouseover", () => { try { vis.setStyle({ weight: 8 }); } catch (e) {} });
     hit.on("mouseout", () => { try { vis.setStyle({ weight: 5 }); } catch (e) {} });
-    hit.on("click", () => { if (window.vttLights) window.vttLights.toggleDoor(w); });
+    hit.on("click", () => { if (doorHitSuppressed360(w)) return; if (window.vttLights) window.vttLights.toggleDoor(w); });
     doorFx.addLayer(hit);
     try { const el = hit.getElement(); if (el) el.style.cursor = "pointer"; } catch (e) {}
   }
@@ -10890,6 +10908,10 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
   map.on("mousedown", e => {
     if (isProjecting() || !gmView) return;
     const p = toXY(e.latlng);
+    /* land360: an armed press owns its tap — mark it so the door hit
+       line's click (same tap) cannot also toggle a door; an unarmed
+       press clears any stale mark so its own click stays a live route. */
+    if (armedMode) suppressDoorHit360(null); else doorHitSuppress360 = { id: null, until: 0 };
     if (armedMode === "wall" || armedMode === "door" || armedMode === "window") { lightSegStart = lightSegStart || p; return; }
     if (armedMode === "wall-erase") {
       const w = nearestSeg(p, null);
@@ -10922,6 +10944,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
       if (armedMode === "door") {
         const door = nearestSeg(p, "door");
         if (door) {
+          suppressDoorHit360(door.id);
           door.open = !door.open;
           const ok = await saveLighting(); renderLighting();
           lightStatusEl.textContent = ok ? `Door ${door.open ? "opened" : "closed"} — light ${door.open ? "passes" : "is blocked"}.` : "Door change didn't save — refreshed.";
@@ -13230,7 +13253,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-2341";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0002";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
