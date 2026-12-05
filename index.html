@@ -7989,29 +7989,106 @@ setInterval(loadSharedEntries, 60000);
     const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "initiative", value: initState, updated_at: new Date().toISOString() }, { onConflict: "key" });
     return !error;
   }
+  /* APOC-V339 (land356): INITIATIVE WRITE DISCIPLINE (Pass-2 Cluster D, D-F1 + D-F2).
+     (1) An in-progress row edit survives every re-render: renderInit captures the
+     focused input's uncommitted value (tracked by combatant tokenId, so it follows
+     the row across reorders), rebuilds, then restores value + focus + selection
+     onto the rebuilt input — the value is re-entered with a user-style
+     insertText edit, so the rebuilt input is genuinely dirty and the user's
+     later blur still fires the normal change commit (a script-set value alone
+     would silently swallow that commit). The rebuild itself NEVER commits: while it runs,
+     initRenderGuard356 is set and the change handler also ignores events from
+     detached (torn-down) inputs, so the teardown-fired change of the dying input
+     cannot write. The value commits only on the user's own change, as before.
+     (2) Every initiative mutation handler re-reads the stored initiative row
+     (freshInit356, the doRoll pattern) before computing and writing, so two
+     clients acting on the same combat moment compose instead of the later
+     whole-state upsert rewinding the earlier one. Writes stay the same direct
+     upserts of the same row shape via saveInit — one write per action. */
+  let initEdit356 = null;
+  let initRenderGuard356 = false;
+  async function freshInit356(){
+    const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", "initiative").maybeSingle();
+    if (!error && data && data.value && Array.isArray(data.value.order)) initState = { order: data.value.order, turn: data.value.turn || 0, round: data.value.round || 1 };
+    return initState;
+  }
+  function initRowIdx356(tokenId, fallback){
+    if (tokenId !== null && tokenId !== undefined) { const i = initState.order.findIndex(o => o.tokenId === tokenId); if (i >= 0) return i; }
+    return (fallback >= 0 && fallback < initState.order.length) ? fallback : -1;
+  }
   function renderInit(){
+    let edit356 = null;
+    const ae356 = document.activeElement;
+    if (ae356 && ae356.dataset && ae356.dataset.initVal !== undefined && $("initList").contains(ae356)) {
+      const idx356 = Number(ae356.dataset.initVal);
+      const o356 = initState.order[idx356];
+      edit356 = { tokenId: initEdit356 ? initEdit356.tokenId : (o356 ? o356.tokenId : null), idx: idx356, value: ae356.value,
+        selStart: (typeof ae356.selectionStart === "number") ? ae356.selectionStart : null,
+        selEnd: (typeof ae356.selectionEnd === "number") ? ae356.selectionEnd : null };
+      initEdit356 = edit356;
+    }
     const { order, turn, round } = initState;
     $("initMeta").textContent = order.length
       ? `Round ${round} — ${order[turn] ? order[turn].name + " is up." : ""} Tap a name to jump the map to that token.`
       : "No combat running. Start builds the order from the tokens on the loaded map; tap a name in the order to jump the map to that token.";
-    $("initList").innerHTML = order.map((o, i) =>
-      `<li class="init-row${i === turn ? " active" : ""}"><span class="init-name" data-init-fly="${i}">${esc(o.name)}</span><input type="number" value="${o.init}" data-init-val="${i}" aria-label="Initiative for ${esc(o.name)}"><button type="button" class="btn" data-init-roll="${i}">d20</button><button type="button" class="btn" data-init-del="${i}" aria-label="Remove">×</button></li>`).join("");
+    initRenderGuard356 = true;
+    try {
+      $("initList").innerHTML = order.map((o, i) =>
+        `<li class="init-row${i === turn ? " active" : ""}"><span class="init-name" data-init-fly="${i}">${esc(o.name)}</span><input type="number" value="${o.init}" data-init-val="${i}" aria-label="Initiative for ${esc(o.name)}"><button type="button" class="btn" data-init-roll="${i}">d20</button><button type="button" class="btn" data-init-del="${i}" aria-label="Remove">×</button></li>`).join("");
+    } finally { setTimeout(() => { initRenderGuard356 = false; }, 0); }
     const actRow = $("initList").querySelector(".init-row.active");
     if (actRow) actRow.scrollIntoView({ block: "nearest" });
-    $("initList").querySelectorAll("[data-init-val]").forEach(inp => inp.addEventListener("change", async () => {
-      const v = parseInt(inp.value, 10);
-      initState.order[Number(inp.dataset.initVal)].init = Number.isFinite(v) ? v : 0;
-      await saveInit(); renderInit();
-    }));
+    $("initList").querySelectorAll("[data-init-val]").forEach(inp => {
+      inp.addEventListener("focus", () => { const i2 = Number(inp.dataset.initVal); const o2 = initState.order[i2]; initEdit356 = { tokenId: o2 ? o2.tokenId : null, idx: i2, value: inp.value }; });
+      inp.addEventListener("input", () => { const i2 = Number(inp.dataset.initVal); const o2 = initState.order[i2]; initEdit356 = { tokenId: o2 ? o2.tokenId : null, idx: i2, value: inp.value }; });
+      inp.addEventListener("change", async () => {
+        if (initRenderGuard356 || !inp.isConnected) return;
+        const idx0 = Number(inp.dataset.initVal);
+        const o0 = initState.order[idx0];
+        const tokenId = initEdit356 ? initEdit356.tokenId : (o0 ? o0.tokenId : null);
+        const v = parseInt(inp.value, 10);
+        initEdit356 = null;
+        await freshInit356();
+        const idx = initRowIdx356(tokenId, idx0);
+        if (idx < 0) { renderInit(); return; }
+        initState.order[idx].init = Number.isFinite(v) ? v : 0;
+        await saveInit(); renderInit();
+      });
+    });
     $("initList").querySelectorAll("[data-init-roll]").forEach(b => b.addEventListener("click", async () => {
-      initState.order[Number(b.dataset.initRoll)].init = 1 + Math.floor(Math.random() * 20);
+      const idx0 = Number(b.dataset.initRoll);
+      const o0 = initState.order[idx0];
+      const tokenId = o0 ? o0.tokenId : null;
+      await freshInit356();
+      const idx = initRowIdx356(tokenId, idx0);
+      if (idx < 0) { renderInit(); return; }
+      initState.order[idx].init = 1 + Math.floor(Math.random() * 20);
       await saveInit(); renderInit();
     }));
     $("initList").querySelectorAll("[data-init-del]").forEach(b => b.addEventListener("click", async () => {
-      initState.order.splice(Number(b.dataset.initDel), 1);
+      const idx0 = Number(b.dataset.initDel);
+      const o0 = initState.order[idx0];
+      const tokenId = o0 ? o0.tokenId : null;
+      await freshInit356();
+      const idx = initRowIdx356(tokenId, idx0);
+      if (idx < 0) { renderInit(); return; }
+      initState.order.splice(idx, 1);
       if (initState.turn >= initState.order.length) initState.turn = Math.max(0, initState.order.length - 1);
       await saveInit(); renderInit();
     }));
+    if (edit356) {
+      const ni356 = initRowIdx356(edit356.tokenId, edit356.idx);
+      if (ni356 >= 0) {
+        const inp356 = $("initList").querySelector(`[data-init-val="${ni356}"]`);
+        if (inp356) {
+          try { inp356.focus({ preventScroll: true }); } catch(e) { try { inp356.focus(); } catch(e2) {} }
+          let restored356 = false;
+          try { inp356.select(); restored356 = document.execCommand("insertText", false, edit356.value); } catch(e) { restored356 = false; }
+          if (!restored356) inp356.value = edit356.value;
+          if (restored356 && edit356.selStart !== null) { try { inp356.setSelectionRange(edit356.selStart, edit356.selEnd); } catch(e) {} }
+        } else initEdit356 = null;
+      } else initEdit356 = null;
+    }
     $("initList").querySelectorAll("[data-init-fly]").forEach(el => el.addEventListener("click", () => {
       const o = initState.order[Number(el.dataset.initFly)];
       const tk = tokens.find(t => t.id === o.tokenId);
@@ -8027,31 +8104,37 @@ setInterval(loadSharedEntries, 60000);
   }
   $("initStartBtn").addEventListener("click", async () => {
     if (!tokens.length) { $("initMeta").textContent = "No tokens on the loaded map yet — add tokens first, then start."; return; }
+    await freshInit356();
     if (initState.order.length && !confirm("Replace the current order with the loaded map's tokens?")) return;
     initState = { order: tokens.map(t => ({ tokenId: t.id, name: t.name, init: 0 })), turn: 0, round: 1 };
     await saveInit(); renderInit();
   });
   $("initRollAllBtn").addEventListener("click", async () => {
+    await freshInit356();
     for (const o of initState.order) o.init = 1 + Math.floor(Math.random() * 20);
     await saveInit(); renderInit();
   });
   $("initSortBtn").addEventListener("click", async () => {
+    await freshInit356();
     initState.order.sort((a, b) => b.init - a.init);
     await saveInit(); renderInit();
   });
   $("initNextBtn").addEventListener("click", async () => {
+    await freshInit356();
     if (!initState.order.length) return;
     initState.turn++;
     if (initState.turn >= initState.order.length) { initState.turn = 0; initState.round++; }
     await saveInit(); renderInit();
   });
   $("initPrevBtn").addEventListener("click", async () => {
+    await freshInit356();
     if (!initState.order.length) return;
     initState.turn--;
     if (initState.turn < 0) { initState.turn = initState.order.length - 1; initState.round = Math.max(1, initState.round - 1); }
     await saveInit(); renderInit();
   });
   $("initEndBtn").addEventListener("click", async () => {
+    await freshInit356();
     if (!initState.order.length) return;
     if (!confirm("End combat and clear the order for everybody?")) return;
     initState = { order: [], turn: 0, round: 1 };
@@ -8061,6 +8144,7 @@ setInterval(loadSharedEntries, 60000);
     const id = $("initAddSelect").value;
     const tk = tokens.find(t => t.id === id);
     if (!tk) return;
+    await freshInit356();
     initState.order.push({ tokenId: tk.id, name: tk.name, init: 0 });
     await saveInit(); renderInit();
   });
@@ -13105,7 +13189,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1645";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1745";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
