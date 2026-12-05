@@ -14352,7 +14352,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0550";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0815";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -18768,6 +18768,11 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       window.vttLights.del({ id: "__ar_save__" }).then(function(ok){
         say(ok ? "\"" + (b.dataset.name || "Light") + "\" placed — the table sees it; it is a real light in the 3D view too." : "That light didn't save — refreshed.");
       });
+    } else if (kind === "umodel") {
+      var ukey = b.dataset.umodel, urec = null;
+      uploads.forEach(function(x){ if (x.model3d === ukey) urec = x; });
+      var ufw = urec ? (urec.fw || 1) : (parseFloat(b.dataset.fw) || 1), ufh = urec ? (urec.fh || 1) : (parseFloat(b.dataset.fh) || 1);
+      pushDraw({ type: "stamp", x: p.x, y: p.y, size: Math.max(ufw, ufh), rot: 0, img: realTop(ukey), ...arLayerPatch(), steam: steamDefault() ? 1 : 0, imgPlain: realTop(ukey), model3d: ukey, fw: ufw, fh: ufh }, (urec && urec.name) || b.dataset.name || "Model");
     } else if (kind === "up") {
       placeToken({ name: b.dataset.name || "Asset", img: b.dataset.img }, p, b.dataset.name);
     }
@@ -18848,7 +18853,8 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       upGridEl.appendChild(p); return;
     }
     uploads.forEach(function(a){
-      var t = tileEl("up", a.name, { img: pub(a.path) }, { img: pub(a.path), name: a.name });
+      var t = a.model3d ? tileEl("umodel", a.name, { img: pub("3d/thumbs/" + a.model3d + "_top.png") }, { umodel: a.model3d, name: a.name, fw: a.fw || 1, fh: a.fh || 1 })
+        : tileEl("up", a.name, { img: pub(a.path) }, { img: pub(a.path), name: a.name });
       t.dataset.aid = a.id;
       var del = document.createElement("span");
       del.className = "ar-del"; del.textContent = "✕"; del.title = "Remove \"" + a.name + "\" from the repository (GM)";
@@ -18861,7 +18867,8 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     var list = Array.prototype.slice.call(files || []);
     for (var i = 0; i < list.length; i++) {
       var file = list[i];
-      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { say("Skipped \"" + file.name + "\" — images only (png, jpg, webp, gif)."); continue; }
+      if (/\.glb$/i.test(file.name || "")) { await importModel(file, {}); continue; }
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { say("Skipped \"" + file.name + "\" — images only (png, jpg, webp, gif), or a .glb model."); continue; }
       var name = (file.name || "Asset").replace(/\.[a-z0-9]+$/i, "").slice(0, 60) || "Asset";
       var id = "asset-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 99999);
       var ext = file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1];
@@ -18875,6 +18882,106 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       say(ok ? "\"" + name + "\" added — the whole table sees it in Uploads now." : "\"" + name + "\" uploaded but the registry save didn't go through — it may not list for everybody yet.");
     }
   }
+
+  /* APOC-V357 (PJ, DA-parity #30): custom GLB model importer.
+     A user's own .glb uploads to the SAME bucket path convention the
+     22 shelf models live at — cody-artwork/3d/models/<key>.glb — and
+     registers in the SAME vtt_assets uploads registry with the shelf
+     registration shape: the placed stamp carries model3d=<key> (the
+     bare key tdLoadModel resolves as TD3D_BASE + "models/" + key +
+     ".glb"), img/imgPlain = the top-down thumb at 3d/thumbs/<key>_top.png,
+     fw/fh = the footprint. The shipped 2D stamp renderer and the 3D
+     GLB loader consume it with no new rendering code. The record's
+     extra fields (model3d on the registry entry, cat) are additive:
+     image uploads keep their exact {id,name,path} shape. */
+  function pjSlug(t){ return (t || "model").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "model"; }
+  function pjSize(n){ return n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+  function pjValidateGlb(buf){
+    if (!buf || buf.byteLength < 20) return "that file is too small to be a GLB model.";
+    var dv = new DataView(buf), u8 = new Uint8Array(buf);
+    var magic = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
+    if (magic !== "glTF") return "that file isn't a GLB model (bad header) — export it as .glb and try again.";
+    if (dv.getUint32(4, true) !== 2) return "that GLB is version " + dv.getUint32(4, true) + " — the loader takes GLB version 2.";
+    var total = dv.getUint32(8, true);
+    if (total > buf.byteLength) return "that GLB is truncated (it declares " + total + " bytes, the file has " + buf.byteLength + ").";
+    var clen = dv.getUint32(12, true), ctype = dv.getUint32(16, true);
+    if (ctype !== 0x4E4F534A || 20 + clen > buf.byteLength) return "that GLB's scene chunk is missing or damaged.";
+    var json = null;
+    try { json = JSON.parse(new TextDecoder().decode(u8.subarray(20, 20 + clen))); } catch(e) { return "that GLB's scene data couldn't be read — the file looks corrupt."; }
+    if (!json || !json.asset || !json.asset.version) return "that GLB carries no scene data — the file looks corrupt.";
+    return "";
+  }
+  function pjPlaceholderTop(name){
+    var cv = document.createElement("canvas"); cv.width = 256; cv.height = 256;
+    var g = cv.getContext("2d");
+    g.fillStyle = "#23252b"; g.fillRect(0, 0, 256, 256);
+    g.strokeStyle = "#8a8578"; g.lineWidth = 6; g.strokeRect(28, 28, 200, 200);
+    g.fillStyle = "#c9c2ae"; g.font = "bold 110px Georgia, serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText((name || "M").charAt(0).toUpperCase(), 128, 136);
+    return new Promise(function(res){ cv.toBlob(res, "image/png"); });
+  }
+  function pjRenderThumbs(url){
+    return new Promise(function(resolve){
+      try {
+        if (!window.THREE || !THREE.GLTFLoader || !THREE.WebGLRenderer) { resolve(null); return; }
+        new THREE.GLTFLoader().load(url, function(gltf){
+          try {
+            var scene = gltf.scene;
+            var bb = new THREE.Box3().setFromObject(scene);
+            var ctr = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3());
+            var rad = Math.max(sz.x, sz.y, sz.z, 0.001);
+            var ren = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+            ren.setSize(256, 256); ren.setClearColor(0x000000, 0);
+            scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+            var dl = new THREE.DirectionalLight(0xffffff, 0.9); dl.position.set(1, 2, 1); scene.add(dl);
+            var out = {};
+            var camT = new THREE.PerspectiveCamera(40, 1, 0.01, 1000);
+            camT.up.set(0, 0, -1); camT.position.set(ctr.x, ctr.y + rad * 2.4, ctr.z); camT.lookAt(ctr);
+            ren.render(scene, camT); out.top = ren.domElement.toDataURL("image/png");
+            var camP = new THREE.PerspectiveCamera(40, 1, 0.01, 1000);
+            camP.position.set(ctr.x + rad * 1.5, ctr.y + rad * 1.25, ctr.z + rad * 1.5); camP.lookAt(ctr);
+            ren.render(scene, camP); out.persp = ren.domElement.toDataURL("image/png");
+            try { ren.dispose(); } catch(e) {}
+            resolve(out);
+          } catch(e) { resolve(null); }
+        }, undefined, function(){ resolve(null); });
+      } catch(e) { resolve(null); }
+    });
+  }
+  function pjDataUrlBlob(u){
+    var parts = u.split(","), mime = (parts[0].match(/data:(.*?);/) || [])[1] || "image/png", bin = atob(parts[1]), arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+  async function importModel(file, cfg){
+    cfg = cfg || {};
+    if (!gmOn()) { say("Adding models is GM work — switch GM view on first."); return; }
+    if (!file) return;
+    if (!/\.glb$/i.test(file.name || "")) { say("Skipped \"" + (file.name || "file") + "\" — models must be .glb files."); return; }
+    var buf = null;
+    try { buf = await file.arrayBuffer(); } catch(e) { say("That file couldn't be read — nothing was added."); return; }
+    var bad = pjValidateGlb(buf);
+    if (bad) { say("Skipped \"" + file.name + "\" — " + bad); return; }
+    var name = ((cfg.name || "").trim() || (file.name || "Model").replace(/\.glb$/i, "")).slice(0, 60) || "Model";
+    var fw = Math.max(1, Math.min(20, parseInt(cfg.fw, 10) || 1)), fh = Math.max(1, Math.min(20, parseInt(cfg.fh, 10) || 1));
+    var cat = cfg.cat || "Props";
+    var key = "u-" + pjSlug(name) + "-" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+    var path = "3d/models/" + key + ".glb";
+    var id = "model-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 99999);
+    say("Uploading model \"" + name + "\" (" + pjSize(file.size) + ")…");
+    var up = null;
+    try { up = await db.storage.from("cody-artwork").upload(path, file, { contentType: "model/gltf-binary", upsert: false }); } catch(e) { up = { error: e }; }
+    if (!up || up.error) { say("The upload didn't go through for \"" + name + "\" — " + ((up && up.error && (up.error.message || up.error.error)) || "the shared store refused it") + " Nothing was added."); return; }
+    var thumbs = await pjRenderThumbs(pub(path));
+    var topBlob = thumbs && thumbs.top ? pjDataUrlBlob(thumbs.top) : await pjPlaceholderTop(name);
+    if (topBlob) { try { await db.storage.from("cody-artwork").upload("3d/thumbs/" + key + "_top.png", topBlob, { contentType: "image/png", upsert: false }); } catch(e) {} }
+    if (thumbs && thumbs.persp) { try { await db.storage.from("cody-artwork").upload("3d/thumbs/" + key + ".png", pjDataUrlBlob(thumbs.persp), { contentType: "image/png", upsert: false }); } catch(e) {} }
+    uploads.push({ id: id, name: name, path: path, model3d: key, fw: fw, fh: fh, cat: cat });
+    var ok = await saveUploads();
+    renderUploads();
+    say(ok ? "\"" + name + "\" added — it is in Uploads now, and it stands up in the 3D view like the shelf models." : "\"" + name + "\" uploaded but the registry save didn't go through — it may not list for everybody yet.");
+  }
+  window.__apocImportModel = importModel;
   function buildUploads(){
     var wrap = document.createElement("div");
     var n = nestEl("Shared uploads", "ar-sub");
@@ -18888,6 +18995,23 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       + "<p class=\"muted small\" style=\"margin:6px 0 0\">Added assets are shared: they upload once and the whole table sees them. Adding is GM work — the drop box works while GM view is on.</p>";
     wrap.appendChild(form);
     upFormWrap = form;
+    var mn = nestEl("Import a 3D model", "ar-sub");
+    mn.wrap.querySelector(".nest-head").textContent = "Import a 3D model (.glb)";
+    var mform = document.createElement("div");
+    mform.className = "ar-add";
+    mform.innerHTML = "<div class=\"field\"><label for=\"modelName\">Model name</label><input type=\"text\" id=\"modelName\" autocomplete=\"off\" placeholder=\"e.g. Brass Golem\"></div>"
+      + "<div style=\"display:flex;gap:8px;flex-wrap:wrap\"><div class=\"field\" style=\"flex:1;min-width:90px\"><label for=\"modelFw\">Footprint width (cells)</label><input type=\"number\" id=\"modelFw\" min=\"1\" max=\"20\" step=\"1\" value=\"1\"></div>"
+      + "<div class=\"field\" style=\"flex:1;min-width:90px\"><label for=\"modelFh\">Footprint depth (cells)</label><input type=\"number\" id=\"modelFh\" min=\"1\" max=\"20\" step=\"1\" value=\"1\"></div>"
+      + "<div class=\"field\" style=\"flex:1;min-width:110px\"><label for=\"modelCat\">Category</label><select id=\"modelCat\">" + ["Props"].concat(REAL_SUBS).map(function(c){ return "<option value=\"" + c + "\">" + c + "</option>"; }).join("") + "</select></div></div>"
+      + "<div class=\"ar-drop\" id=\"modelDrop\">Drop a .glb file here — or <label class=\"ar-filebtn\">browse<input type=\"file\" id=\"modelFile\" accept=\".glb,model/gltf-binary\" hidden></label></div>";
+    mn.body.appendChild(mform);
+    wrap.appendChild(mn.wrap);
+    var mdrop = mform.querySelector("#modelDrop");
+    ["dragenter", "dragover"].forEach(function(ev){ mdrop.addEventListener(ev, function(e){ e.preventDefault(); mdrop.classList.add("ar-dragon"); }); });
+    ["dragleave", "drop"].forEach(function(ev){ mdrop.addEventListener(ev, function(e){ e.preventDefault(); mdrop.classList.remove("ar-dragon"); }); });
+    var modelCfg = function(){ return { name: (mform.querySelector("#modelName") || {}).value || "", fw: (mform.querySelector("#modelFw") || {}).value || "", fh: (mform.querySelector("#modelFh") || {}).value || "", cat: (mform.querySelector("#modelCat") || {}).value || "Props" }; };
+    mdrop.addEventListener("drop", function(e){ var f = e.dataTransfer && e.dataTransfer.files; if (f && f.length) importModel(f[0], modelCfg()); });
+    mform.querySelector("#modelFile").addEventListener("change", function(e){ if (e.target.files && e.target.files.length) importModel(e.target.files[0], modelCfg()); e.target.value = ""; });
     var drop = form.querySelector("#assetDrop");
     ["dragenter", "dragover"].forEach(function(ev){ drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.add("ar-dragon"); }); });
     ["dragleave", "drop"].forEach(function(ev){ drop.addEventListener(ev, function(e){ e.preventDefault(); drop.classList.remove("ar-dragon"); }); });
@@ -18906,7 +19030,7 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     if (!a) return;
     if (!confirm("Remove \"" + a.name + "\" from the repository for everybody?")) return;
     uploads = uploads.filter(function(x){ return x.id !== a.id; });
-    db.storage.from("cody-artwork").remove([a.path]).catch(function(){});
+    db.storage.from("cody-artwork").remove(a.model3d ? [a.path, "3d/thumbs/" + a.model3d + "_top.png", "3d/thumbs/" + a.model3d + ".png"] : [a.path]).catch(function(){});
     saveUploads().then(function(ok){ renderUploads(); say(ok ? "\"" + a.name + "\" removed from the repository." : "Removed here, but the registry save didn't go through."); });
   });
 
