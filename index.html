@@ -5330,6 +5330,36 @@ setInterval(loadSharedEntries, 60000);
     showCard(title, kindLabel, body, hint);
     resultsBox.hidden = true;
   }
+  /* APOC-V346 (v3.46, 2026-12-05): SEARCH OPENS THE FULL PIN CARD
+     FOR GM CITY PINS — Shaun's ruling (2026-12-05 01:43 MST). The
+     APOC-V337 city visibility exception stands EXACTLY as landed:
+     a GM-only pin/place on bastion-city renders for NO viewer, the
+     render filters in draw()/drawPlaces() are untouched, and this
+     route never un-hides or renders the pin — it is the management
+     route for a pin that has no node to tap. Picking such a record
+     in Find-a-place search opens the FULL card the rendered pin's
+     own tap opens, operating on the record through the Store with
+     the card's normal write discipline: for a MARKER that is
+     showPinCard itself (Lock / Move to tray / Edit — the Edit
+     button rides the card's own effectiveGm() gate, as on-map);
+     for a PLACE it is the place's own management surface (places
+     carry no lock and their records live in the places store, so
+     showPinCard cannot operate on them): the place editor in GM
+     view — the exact surface a rendered place's tap opens for the
+     GM — and showPlaceCard303 (Move to tray) in player view. The
+     generic card's "Tap the marker itself on the map" hint never
+     appears here: there is no marker on the map to tap. Player-
+     visible pins and every other map keep the generic route
+     byte-for-byte; shelved records keep the APOC-V316 tray-restore
+     hits below (they never reach this function). */
+  function hiddenCityGo303(which, rec){
+    map.flyTo(toLatLng(rec.x, rec.y), Math.max(map.getZoom(), 0.75), { duration: 0.6 });
+    resultsBox.hidden = true;
+    if (which === "marker") { showPinCard(rec); return; }
+    if (effectiveGm()) { openPlaceEditor({ mode: "edit", p: rec }); return; }
+    if (typeof showPlaceCard303 === "function") { showPlaceCard303(rec); return; }
+    showCard(rec.n, "Place — this map", rec.d || "", "");
+  }
   /* APOC-V296: the atlas dot loop that used to stand here is
      RETIRED \u2014 the dotted PLACES are real pins now (migration above)
      and render through draw() with every other pin. PLACES remains
@@ -5359,8 +5389,8 @@ setInterval(loadSharedEntries, 60000);
     const trayPlaceHits = currentMapId === "faerun" ? [] : places.filter(p => p.tray && (p.n.toLowerCase().includes(q) || (p.alias && p.alias.toLowerCase().includes(q))));
     const trayMarkerHits = markers.filter(mk => mk.tray && (mk.name || "").toLowerCase().includes(q));
     const hits = [
-      ...placeHits.map(p => ({ label: p.alias && p.n === "Bastion of Last Hope" ? `${p.n} (printed: ${p.alias})` : p.n, kind: p.t || "Place — this map", go: () => focusPlace(p.x, p.y, p.n, p.t || "Place — this map", p.d || "") })),
-      ...markerHits.map(mk => ({ label: mk.name, kind: "Shared marker — " + mk.kind, go: () => focusPlace(mk.x, mk.y, mk.name, "Shared marker — " + mk.kind, mk.note || "", "Tap the marker itself on the map to edit or move it.") })),
+      ...placeHits.map(p => ({ label: p.alias && p.n === "Bastion of Last Hope" ? `${p.n} (printed: ${p.alias})` : p.n, kind: p.t || "Place — this map", go: () => { if (currentMapId === "bastion-city" && p.gm) hiddenCityGo303("place", p); else focusPlace(p.x, p.y, p.n, p.t || "Place — this map", p.d || ""); } })),
+      ...markerHits.map(mk => ({ label: mk.name, kind: "Shared marker — " + mk.kind, go: () => { if (currentMapId === "bastion-city" && mk.gm) hiddenCityGo303("marker", mk); else focusPlace(mk.x, mk.y, mk.name, "Shared marker — " + mk.kind, mk.note || "", "Tap the marker itself on the map to edit or move it."); } })),
       ...trayPlaceHits.map(p => ({ label: p.n, kind: "In the tray — tap to restore", go: async () => { resultsBox.hidden = true; await restoreEntry303({ mapId: currentMapId, mapName: currentMapId, store: "places", rec: p }); } })),
       ...trayMarkerHits.map(mk => ({ label: mk.name, kind: "In the tray — tap to restore", go: async () => { resultsBox.hidden = true; await restoreEntry303({ mapId: currentMapId, mapName: currentMapId, store: "markers", rec: mk }); } }))
     ].slice(0, 8);
@@ -13280,7 +13310,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0118";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0147";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
