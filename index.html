@@ -7270,6 +7270,14 @@ setInterval(loadSharedEntries, 60000);
   })();
       var gmArmed200 = false;
     try { gmArmed200 = new URLSearchParams(location.search).get("dm") === "1" || localStorage.getItem("apocVttDM") === "1" || localStorage.getItem("apocGm") === "1" || sessionStorage.getItem("apocGm") === "1"; } catch(e) {}
+    /* APOC-V356 (loop pass 4, Cluster D / D12): an Exit DM on this
+       device (apocVttDmExited) suppresses the apocGm/apocVttDM re-arm
+       until the user deliberately re-arms via ?dm=1, which clears the
+       flag. Profiles that never exited are unaffected. */
+    try {
+      if (new URLSearchParams(location.search).get("dm") === "1") localStorage.removeItem("apocVttDmExited");
+      else if (localStorage.getItem("apocVttDmExited") === "1") gmArmed200 = false;
+    } catch(e) {}
     if (gmArmed200 && !new URLSearchParams(location.search).get("display")) { try { localStorage.setItem("apocVttDM", "1"); } catch(e) {} }   $("gmBtn").hidden = !gmArmed200;
   try { var cpGenBtn = $("genBtn"), cpGmBtn = $("gmBtn"); if (cpGenBtn && cpGmBtn && cpGenBtn.getClientRects().length && cpGenBtn.parentNode) cpGenBtn.parentNode.insertBefore(cpGmBtn, cpGenBtn.nextSibling); } catch(e) {}   if (gmArmed200) {
     gmView = true;
@@ -14344,7 +14352,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0528";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0550";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -17748,6 +17756,12 @@ body.vtt-dm-edit [data-v181-ed]{outline:1px dashed rgba(30,64,175,.95);outline-o
     var rt = document.createElement("button"); rt.type = "button"; rt.id = "dmResetTextBtn"; rt.textContent = "Reset Text";
     rt.title = "Clear every renamed label (shared store + this device) and reload";
     rt.addEventListener("click", async function(){
+      /* APOC-V356 (loop pass 4, Cluster D / D9): the reset wipes the
+         SHARED vtt_labels store for everybody — it now carries the
+         page's standard destructive confirm (same idiom as pin Delete /
+         End combat / Hide all). Declining = no write, no mirror
+         removal, no reload; confirming = the exact prior behaviour. */
+      if (!confirm("Reset every renamed label for everybody? The shared labels are cleared and this page reloads.")) return;
       labels = {};
       try { localStorage.removeItem(LKEY); } catch(e){}
       if (dbReady()) { try { await db.from(SETTINGS_TABLE).upsert({ key: SKEY, value: { labels: {} }, updated_at: new Date().toISOString() }, { onConflict: "key" }); } catch(e){} }
@@ -17755,7 +17769,11 @@ body.vtt-dm-edit [data-v181-ed]{outline:1px dashed rgba(30,64,175,.95);outline-o
     });
     var ex = document.createElement("button"); ex.type = "button"; ex.id = "dmExitBtn"; ex.textContent = "Exit DM";
     ex.addEventListener("click", function(){
-      try { localStorage.removeItem(DMKEY); localStorage.removeItem(UKEY); } catch(e){}
+      /* APOC-V356 (loop pass 4, Cluster D / D12): record the exit on
+         this device so the GM-arm block cannot silently re-arm DM from
+         apocGm on the landing page. The flag is cleared only by the
+         deliberate ?dm=1 re-arm route (see the gmArmed200 block). */
+      try { localStorage.removeItem(DMKEY); localStorage.removeItem(UKEY); localStorage.setItem("apocVttDmExited", "1"); } catch(e){}
       var u = new URL(location.href); u.searchParams.delete("dm");
       location.replace(u.toString());
     });
@@ -27758,6 +27776,77 @@ body.apoc-tabs254 .apoc-track{display:none!important}
      on-stage, and write the phone record so it sticks. A genuine
      phone seat (e.g. the {0,280} fallback) is never touched. */
   /* APOC-V314: the APOC-V305 phone default-seat boot poll that stood here is FOLDED INTO the Layout owner (its phoneDefault duty — same conditions, same bottom-left seat, same formula); a genuine phone seat is never touched. */
+})();
+</script>
+<script>
+/* APOC-V356 (loop pass 4, Cluster D / K7b+K8+K9): Escape now closes
+   the two layers that had no Esc consumer — the place card
+   (#placeCard) and the open control set (.ctl-set) — at the bottom
+   of the existing Esc stack. A window-capture listener snapshots the
+   layer state BEFORE any page Esc handler runs (the radial, pin-drag,
+   template move-arm, sweep, ruler, light-arm, label-edit, menu,
+   dropdown and Expand consumers are all document-level); a window
+   bubble listener — which runs after every one of them — then acts
+   only when the snapshot says no existing consumer owned that Esc.
+   Priority: radial (its own consumer) > place card > control set.
+   The card closes through its own Close button (the renderers' own
+   close path); the set closes through window.ctlCloseAll (the chip
+   toggle's own close path), so settle/layout behaviour is identical. */
+(function(){
+  "use strict";
+  var ptrDown = 0;
+  window.addEventListener("pointerdown", function(){ ptrDown++; }, true);
+  window.addEventListener("pointerup", function(){ if (ptrDown > 0) ptrDown--; }, true);
+  window.addEventListener("pointercancel", function(){ if (ptrDown > 0) ptrDown--; }, true);
+  window.addEventListener("blur", function(){ ptrDown = 0; });
+  function el(id){ return document.getElementById(id); }
+  function vis(id){ var e = el(id); return !!e && !e.hidden; }
+  function busy(e){
+    try {
+      if (document.fullscreenElement) return true;
+      if (ptrDown > 0) return true;
+      if (document.body && document.body.classList.contains("map-expanded")) return true;
+      if (document.querySelector(".v181-editing")) return true;
+      if (vis("ctxMenu") || vis("btnCtxMenu") || vis("apocTabMenu") || vis("mapDdPanel")) return true;
+      var dd = el("apocDdPanel"); if (dd && dd.classList.contains("open")) return true;
+      if (window.__apoc313 && window.__apoc313.state && window.__apoc313.state().active) return true;
+      if (window.__apocTplTest && window.__apocTplTest.moveArm && window.__apocTplTest.moveArm()) return true;
+      if (window.__apocRulerTest && window.__apocRulerTest.path && window.__apocRulerTest.path().length) return true;
+      if (window.__apocLightTest && window.__apocLightTest.armed && window.__apocLightTest.armed()) return true;
+      var t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""))) return true;
+    } catch (err) {}
+    return false;
+  }
+  var snap = null;
+  window.addEventListener("keydown", function(e){
+    if (e.key !== "Escape") { snap = null; return; }
+    var card = el("placeCard");
+    snap = { ev: e, busy: busy(e), radial: !!el("pinRadial"),
+      card: !!(card && !card.hidden),
+      set: document.querySelector(".ctl-set:not([hidden])") };
+  }, true);
+  window.addEventListener("keydown", function(e){
+    if (e.key !== "Escape") return;
+    var s = snap; snap = null;
+    if (!s || s.ev !== e || s.busy || s.radial) return;
+    if (s.card) {
+      var card = el("placeCard");
+      if (card && !card.hidden) {
+        var cb = el("placeCardClose");
+        if (cb) cb.click(); else card.hidden = true;
+      }
+    } else if (s.set) {
+      var open = document.querySelector(".ctl-set:not([hidden])");
+      if (open && open === s.set) {
+        if (typeof window.ctlCloseAll === "function") window.ctlCloseAll();
+        else {
+          document.querySelectorAll(".ctl-set").forEach(function(x){ x.hidden = true; });
+          document.querySelectorAll(".ctl-tab").forEach(function(x){ x.setAttribute("aria-expanded", "false"); });
+        }
+      }
+    }
+  }, false);
 })();
 </script>
 </body>
