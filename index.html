@@ -7510,8 +7510,18 @@ setInterval(loadSharedEntries, 60000);
     if (ok) { drawShadow.items = storeClone323(drawItems); drawShadow.layers = storeClone323(drawLayers); }
     return ok;
   }
-    window.vttDraw = {
+    /* APOC-V348 (PC-RESIDUE #49): trap state. A stamp is a trap when its
+     asset identity says so (prop key, placed name, or image path matches
+     /trap/i — bear traps and trapdoors in the shipped sets). State is ONE
+     additive optional field on the stamp record: trapState, "sprung" or
+     "hidden"; absent = hidden/armed (the default). Reset writes "hidden"
+     explicitly: the draw diff carries a deleted key as an undefined patch
+     value, which JSON drops — a plain delete never reaches the store
+     (proven in the land365 battery diag). No existing field changes. */
+  window.__apocIsTrapStamp = it => !!it && it.type === "stamp" && /trap/i.test(String(it.prop || "") + " " + String(it.name || "") + " " + String(it.img || ""));
+  window.vttDraw = {
     items: () => drawItems,
+    toggleTrap: async it => { if (!window.__apocIsTrapStamp(it)) return false; it.trapState = it.trapState === "sprung" ? "hidden" : "sprung"; const ok = await saveDraw(); renderDraw(); return ok; },
     del: async it => { drawItems = drawItems.filter(x => x !== it); const ok = await saveDraw(); renderDraw(); return ok; },
     render: () => { try { renderDraw(); } catch(e) {} },     reorder: async (it, dir) => {
       const i = drawItems.indexOf(it);
@@ -7552,7 +7562,12 @@ setInterval(loadSharedEntries, 60000);
         for (let k = 0; k < 48; k++) { const a = k / 48 * Math.PI * 2; epts.push(uToLatLng(ecx + Math.cos(a) * it.rx / 100 * MW, ecy + Math.sin(a) * it.ry / 100 * MH)); }
         drawLayer.addLayer(L.polygon(epts, { ...st, fillOpacity: fo }));
       }
-      else if (it.type === "stamp") drawLayer.addLayer(L.marker(toLatLng(it.x, it.y), { pane: (it.gm || ldef.gm) ? "layerGm" : (it.fg || ldef.id === "fg") ? "layerForeground" : "layerTokens", icon: stampIcon(it, lop), interactive: false }));
+      else if (it.type === "stamp") { const _sp = (it.gm || ldef.gm) ? "layerGm" : (it.fg || ldef.id === "fg") ? "layerForeground" : "layerTokens";
+        drawLayer.addLayer(L.marker(toLatLng(it.x, it.y), { pane: _sp, icon: stampIcon(it, lop), interactive: false }));
+        if (it.trapState === "sprung") { /* APOC-V348: a sprung trap reads at a glance — red ring + sprung badge over the stamp. */
+          drawLayer.addLayer(L.circle(toLatLng(it.x, it.y), { pane: _sp, radius: (it.size || 2) * CELL * 0.62, color: "#e5484d", weight: 3, fillColor: "#e5484d", fillOpacity: 0.22 * lop, opacity: lop, interactive: false }));
+          drawLayer.addLayer(L.marker(toLatLng(it.x, it.y), { pane: _sp, interactive: false, icon: L.divIcon({ className: "trap-sprung-badge", html: '<span style="display:inline-block;width:22px;height:22px;line-height:22px;text-align:center;border-radius:50%;background:#e5484d;color:#fff;font-weight:700;font-size:15px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)">&#10005;</span>', iconSize: [22, 22], iconAnchor: [11, 11] }) }));
+        } }
       else if (it.type === "paint") { const _po = L.imageOverlay(paintRotUrl(it.data), frameBounds(), { pane: (it.gm || ldef.gm) ? "layerGm" : "layerMap", opacity: lop, interactive: false }); drawLayer.addLayer(_po); try { const _el = _po.getElement(); if (_el) _el.style.mixBlendMode = ldef.blend || "normal"; } catch(e) {} }
       else if (it.type === "template") {
         const anchorTk = it.anchor ? tokens.find(t => t.id === it.anchor) : null;
@@ -10711,7 +10726,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     const lightOpF = (typeof lightState.layerOpacity === "number" ? lightState.layerOpacity : 1);
     const ambF = (typeof lightState.ambient === "number" ? lightState.ambient : 1);         if (lightState.layerHidden !== true && effectiveGm() && !lightPreview) {       for (const w of lightState.walls) {
         const a = toLatLng(w.a[0], w.a[1]), b = toLatLng(w.b[0], w.b[1]);
-        if (w.kind === "door") { const vis = L.polyline([a, b], { pane: "layerGm", color: w.open ? "#58b368" : "#e07b39", weight: 5, dashArray: w.open ? "3 6" : null, interactive: false }); wallFx.addLayer(vis); if (w.open && !doorAnimating.has(w)) wallFx.addLayer(L.polyline([a, doorLeafEndLL(w)], { pane: "layerGm", color: "#58b368", weight: 5, interactive: false })); addDoorHit(a, b, w, vis); }
+        if (w.kind === "door") { if (w.style === "portcullis") { const vis = drawPortcullisGm(a, b, w); addDoorHit(a, b, w, vis); } else { const vis = L.polyline([a, b], { pane: "layerGm", color: w.open ? "#58b368" : "#e07b39", weight: 5, dashArray: w.open ? "3 6" : null, interactive: false }); wallFx.addLayer(vis); if (w.open && !doorAnimating.has(w)) wallFx.addLayer(L.polyline([a, doorLeafEndLL(w)], { pane: "layerGm", color: "#58b368", weight: 5, interactive: false })); addDoorHit(a, b, w, vis); } }
         else if (w.kind === "window") {           wallFx.addLayer(L.polyline([a, b], { pane: "layerGm", color: "#3d7ea6", weight: 5, opacity: 0.9, dashArray: w.open ? "3 6" : null, interactive: false }));
           wallFx.addLayer(L.polyline([a, b], { pane: "layerGm", color: "#bfe6f5", weight: 2, opacity: 0.95, interactive: false }));
         }
@@ -10730,7 +10745,8 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     }
     if (playerView && lightState.layerHidden !== true) for (const w of lightState.walls) {
       if (w.kind !== "door" || !w.open || doorAnimating.has(w)) continue;
-      lightFx.addLayer(L.polyline([toLatLng(w.a[0], w.a[1]), doorLeafEndLL(w)], { pane: "layerLight", color: "#c9a86a", weight: 4, opacity: 0.95, interactive: false }));
+      if (w.style === "portcullis") lightFx.addLayer(L.polyline(portcullisRaisedEnds(w), { pane: "layerLight", color: "#c9a86a", weight: 4, opacity: 0.95, interactive: false }));
+      else lightFx.addLayer(L.polyline([toLatLng(w.a[0], w.a[1]), doorLeafEndLL(w)], { pane: "layerLight", color: "#c9a86a", weight: 4, opacity: 0.95, interactive: false }));
     }
     if (!lightState.enabled || lightState.layerHidden === true) {       for (const tk of tokens) { const m = tokenMarkers[tk.id]; if (m && !tokenLayer.hasLayer(m)) tokenLayer.addLayer(m); }
       manageFlicker(false);
@@ -10817,7 +10833,51 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     return dMinus >= dPlus ? eMinus : ePlus;
   }
   function doorLeafEndLL(w){ const u = doorLeafEndU(w); return uToLatLng(u[0], u[1]); }
+  /* APOC-V348 (PC-RESIDUE #50): a portcullis segment raises instead of
+     swinging. In 2D top-down the raise reads as the barred grate sliding
+     off the passage (perpendicular offset) while it lifts in 3D; the
+     shared open state is the same w.open every door uses. */
+  function portcullisPerpU(w){
+    const A = toUnits({ x: w.a[0], y: w.a[1] }), B = toUnits({ x: w.b[0], y: w.b[1] });
+    const dx = B[0] - A[0], dy = B[1] - A[1], lenU = Math.hypot(dx, dy) || 1;
+    return { A, B, px: -dy / lenU, py: dx / lenU, len: lenU };
+  }
+  function portcullisRaisedEnds(w){
+    const g = portcullisPerpU(w), off = g.len * 0.55;
+    return [uToLatLng(g.A[0] + g.px * off, g.A[1] + g.py * off), uToLatLng(g.B[0] + g.px * off, g.B[1] + g.py * off)];
+  }
+  function drawPortcullisGm(a, b, w){
+    const vis = L.polyline([a, b], { pane: "layerGm", color: w.open ? "#58b368" : "#7d8590", weight: 6, dashArray: w.open ? "3 6" : null, interactive: false });
+    wallFx.addLayer(vis);
+    if (!w.open) {
+      const A = toUnits({ x: w.a[0], y: w.a[1] }), B = toUnits({ x: w.b[0], y: w.b[1] });
+      const dx = B[0] - A[0], dy = B[1] - A[1], lenU = Math.hypot(dx, dy) || 1, px = -dy / lenU, py = dx / lenU, th = lenU * 0.16;
+      const n = Math.max(2, Math.round(lenU / (CELL * 0.5)));
+      for (let i = 1; i < n; i++) { const t = i / n, cx = A[0] + dx * t, cy = A[1] + dy * t;
+        wallFx.addLayer(L.polyline([uToLatLng(cx - px * th, cy - py * th), uToLatLng(cx + px * th, cy + py * th)], { pane: "layerGm", color: "#7d8590", weight: 3, interactive: false })); }
+    } else if (!doorAnimating.has(w)) {
+      const re = portcullisRaisedEnds(w);
+      wallFx.addLayer(L.polyline(re, { pane: "layerGm", color: "#58b368", weight: 6, interactive: false }));
+    }
+    return vis;
+  }
+  function animateDoorRaise(w, wasOpen){
+    const g = portcullisPerpU(w);
+    const from = wasOpen ? g.len * 0.55 : 0, to = wasOpen ? 0 : g.len * 0.55;
+    doorAnimating.add(w);
+    const t0 = performance.now(), DUR = 320;
+    const step = now => {
+      const k = Math.min(1, (now - t0) / DUR), e = 1 - Math.pow(1 - k, 2);
+      const off = from + (to - from) * e;
+      doorAnimFx.clearLayers();
+      doorAnimFx.addLayer(L.polyline([uToLatLng(g.A[0] + g.px * off, g.A[1] + g.py * off), uToLatLng(g.B[0] + g.px * off, g.B[1] + g.py * off)], { pane: "layerGm", color: w.open ? "#58b368" : "#7d8590", weight: 6, interactive: false }));
+      if (k < 1) requestAnimationFrame(step);
+      else { doorAnimating.delete(w); doorAnimFx.clearLayers(); renderLighting(); }
+    };
+    requestAnimationFrame(step);
+  }
   function animateDoorSwing(w, wasOpen){
+    if (w.style === "portcullis") { animateDoorRaise(w, wasOpen); return; }
     const A = toUnits({ x: w.a[0], y: w.a[1] }), B = toUnits({ x: w.b[0], y: w.b[1] });
     const E = doorLeafEndU(w);
     const from = wasOpen ? E : B, to = wasOpen ? B : E;
@@ -11057,6 +11117,19 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     del: async src => { lightState.lights = lightState.lights.filter(s => s.id !== src.id); const ok = await saveLighting(); renderLighting(); return ok; },
     delWall: async w => { lightState.walls = lightState.walls.filter(x => x !== w); const ok = await saveLighting(); renderLighting(); return ok; },
     toggleDoor: async w => { const wasOpen = !!w.open; w.open = !w.open; animateDoorSwing(w, wasOpen); const ok = await saveLighting(); renderLighting(); return ok; },
+    /* APOC-V348 (PC-RESIDUE #12/#50): segment restyle on the existing
+       record — kind is the field every consumer already reads (2D render,
+       LOS blockers, both 3D builders); a door may additionally carry
+       style:"portcullis" (absent = swinging leaf). No new store, no
+       migration: the change rides the normal lighting save path. */
+    setKind: async (w, kind) => { if (!w || (kind !== "wall" && kind !== "door" && kind !== "window") || w.kind === kind) return true;
+      w.kind = kind;
+      if (kind === "wall") { delete w.open; delete w.style; }
+      else { if (typeof w.open !== "boolean") w.open = false; if (kind !== "door") delete w.style; }
+      const ok = await saveLighting(); renderLighting(); return ok; },
+    setStyle: async (w, style) => { if (!w || w.kind !== "door") return false;
+      if (style === "portcullis") w.style = "portcullis"; else delete w.style;
+      const ok = await saveLighting(); renderLighting(); return ok; },
     toggleOn: async src => { src.on = src.on === false; const ok = await saveLighting(); renderLighting(); return ok; }   };
   $("lightCancel").addEventListener("click", () => { $("lightForm").hidden = true; lightEditingId = null; });
   $("lightColorBtn").addEventListener("click", () => {
@@ -12862,6 +12935,8 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
   function tdBuildStatic(){
         TD._doorCarry = {};
     if (TD.doorHinges) for (const _h of TD.doorHinges) TD._doorCarry[_h.id] = _h.g.rotation.y;
+    TD._raiseCarry = {};
+    if (TD.doorHinges) for (const _h of TD.doorHinges) if (_h.raise) TD._raiseCarry[_h.id] = _h.g.position.y;
     if (TD.root) { TD.scene.remove(TD.root); tdDispose(TD.root); }
     TD.root = new THREE.Group(); TD.scene.add(TD.root);
     TD.rot = (((mapRot | 0) % 4) + 4) % 4;     const rootRef = TD.root;
@@ -12940,7 +13015,23 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
           if (w.open) hinge.rotation.y += (flip ? -1 : 1) * THREE.MathUtils.degToRad(100);
           wallsGrp.add(hinge);
           if (TD._doorCarry && TD._doorCarry[w.id] != null) hinge.rotation.y = TD._doorCarry[w.id];           (wallsGrp.userData.hinges = wallsGrp.userData.hinges || []).push({ g: hinge, id: w.id, flip, base: -ang + (flip ? Math.PI : 0), open0: !!w.open });         };
-        if (len >= 1.6) { mkLeaf(ax, az, len / 2, false); mkLeaf(bx, bz, len / 2, true); }
+        /* APOC-V348 (PC-RESIDUE #50): portcullis style — an iron grate
+           on the segment that RAISES (position.y lerp in the render loop,
+           hinge record flagged raise) instead of swinging on hinges. */
+        const mkGrate = () => {
+          const grp = new THREE.Group(); grp.position.set((ax + bx) / 2, 0, (az + bz) / 2); grp.rotation.y = -ang;
+          const iron = tdMat(0x3a3f46, { metalness: .7, roughness: .45 });
+          const nBars = Math.max(3, Math.round(len / 0.22));
+          for (let bi = 0; bi < nBars; bi++) { const bar = new THREE.Mesh(new THREE.BoxGeometry(0.055, hU * 0.96, 0.055), iron); bar.position.set(-len * 0.47 + len * 0.94 * (nBars === 1 ? 0 : bi / (nBars - 1)), hU * 0.48, 0); grp.add(bar); }
+          for (const by of [0.2, 0.55, 0.88]) { const band = new THREE.Mesh(new THREE.BoxGeometry(len * 0.96, 0.07, 0.07), iron); band.position.set(0, hU * by, 0); grp.add(band); }
+          if (w.open) grp.position.y = hU * 0.92;
+          if (TD._raiseCarry && TD._raiseCarry[w.id] != null) grp.position.y = TD._raiseCarry[w.id];
+          grp.userData.tdPortcullisId = w.id;
+          wallsGrp.add(grp);
+          (wallsGrp.userData.hinges = wallsGrp.userData.hinges || []).push({ g: grp, id: w.id, raise: true, raiseH: hU * 0.92, open0: !!w.open });
+        };
+        if (w.style === "portcullis") mkGrate();
+        else if (len >= 1.6) { mkLeaf(ax, az, len / 2, false); mkLeaf(bx, bz, len / 2, true); }
         else mkLeaf(ax, az, len, false);
         const lintelH = (10 / feetPerSquare) - hU;
         if (lintelH > 0.05) { const lin = new THREE.Mesh(new THREE.BoxGeometry(len, lintelH, 0.22), tdWallMatFor(len, hU)); lin.position.set((ax + bx) / 2, hU + lintelH / 2, (az + bz) / 2); lin.rotation.y = -ang; wallsGrp.add(lin); }
@@ -13125,6 +13216,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
         for (const h of TD.doorHinges) {
           let open = h.open0;
           if (typeof lightState !== "undefined" && lightState.walls) { const lw = lightState.walls.find(x => x.id === h.id); if (lw) open = lw.open; }
+          if (h.raise) { const ty = open ? h.raiseH : 0; h.g.position.y += (ty - h.g.position.y) * k7; continue; }
           const target = h.base + (open ? (h.flip ? -1 : 1) * 1.7453 : 0);
           h.g.rotation.y += (target - h.g.rotation.y) * k7;
         }
@@ -13310,7 +13402,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0202";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0240";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -15318,16 +15410,29 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     if (hit.type === "wall") {
       var wi = [];
       if (o.kind === "door") wi.push({ label: o.open ? "Close door" : "Open door", fn: function(){ window.vttLights.toggleDoor(o); } });
+      /* APOC-V348 (PC-RESIDUE #12/#50): restyle the placed segment in
+         place — kind swap (wall/door/window) and, for doors, the
+         portcullis raise style — through vttLights' save path. */
+      if (o.kind !== "wall") wi.push({ label: "Make wall", fn: function(){ window.vttLights.setKind(o, "wall"); } });
+      if (o.kind !== "door") wi.push({ label: "Make door", fn: function(){ window.vttLights.setKind(o, "door"); } });
+      if (o.kind !== "window") wi.push({ label: "Make window", fn: function(){ window.vttLights.setKind(o, "window"); } });
+      if (o.kind === "door" && o.style !== "portcullis") wi.push({ label: "Make portcullis (raises)", fn: function(){ window.vttLights.setStyle(o, "portcullis"); } });
+      if (o.kind === "door" && o.style === "portcullis") wi.push({ label: "Make swinging door", fn: function(){ window.vttLights.setStyle(o, null); } });
       wi.push({ label: "Delete " + (o.kind || "wall"), danger: true, fn: function(){ if (confirm("Delete this " + (o.kind || "wall") + "?")) window.vttLights.delWall(o); } });
-      return { title: o.kind === "door" ? "Door" : (o.kind === "window" ? "Window" : "Wall"), items: wi };
+      return { title: o.kind === "door" ? (o.style === "portcullis" ? "Portcullis" : "Door") : (o.kind === "window" ? "Window" : "Wall"), items: wi };
     }
     if (hit.type === "draw") {
       var nm = o.type === "text" ? "Text" : (o.type === "stamp" ? "Stamp" : "Drawing");
-      return { title: nm, items: [
+      var di = [
         { label: "Bring to front", fn: function(){ window.vttDraw.reorder(o, 1); } },
-        { label: "Send to back", fn: function(){ window.vttDraw.reorder(o, -1); } },
-        { label: "Delete " + nm.toLowerCase(), danger: true, fn: function(){ if (confirm("Delete this " + nm.toLowerCase() + " for everybody?")) window.vttDraw.del(o); } }
-      ] };
+        { label: "Send to back", fn: function(){ window.vttDraw.reorder(o, -1); } }
+      ];
+      /* APOC-V348 (PC-RESIDUE #49): trap stamps carry a DM trap state —
+         Spring trap / Reset trap rides the draw save path. */
+      var isTrap348 = o.type === "stamp" && typeof window.__apocIsTrapStamp === "function" && window.__apocIsTrapStamp(o);
+      if (isTrap348 && gm()) di.push({ label: o.trapState === "sprung" ? "Reset trap" : "Spring trap", fn: function(){ window.vttDraw.toggleTrap(o); } });
+      di.push({ label: "Delete " + nm.toLowerCase(), danger: true, fn: function(){ if (confirm("Delete this " + nm.toLowerCase() + " for everybody?")) window.vttDraw.del(o); } });
+      return { title: isTrap348 ? (o.name || "Trap") : nm, items: di };
     }
     return null;
   }
@@ -18425,7 +18530,15 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       var ang = Math.atan2(bz - az, bx - ax);
       var hU = (w.h || 10) / fps;
       var mx = (ax + bx) / 2, mz = (az + bz) / 2;
-      if (w.kind === "door") {
+      if (w.kind === "door" && w.style === "portcullis") {
+        /* APOC-V348: story-stack portcullis — static grate, raised when open. */
+        var pgrp = new THREE.Group(); pgrp.position.set(mx, w.open ? hU * 0.92 : 0, mz); pgrp.rotation.y = -ang;
+        var pIron = new THREE.MeshStandardMaterial({ color: 0x3a3f46, metalness: .7, roughness: .45, transparent: ghost, opacity: ghost ? .22 : 1, depthWrite: !ghost });
+        var nB = Math.max(3, Math.round(len / 0.22));
+        for (var bi2 = 0; bi2 < nB; bi2++) { var bar2 = new THREE.Mesh(new THREE.BoxGeometry(0.055, hU * 0.96, 0.055), pIron); bar2.position.set(-len * 0.47 + len * 0.94 * (nB === 1 ? 0 : bi2 / (nB - 1)), hU * 0.48, 0); pgrp.add(bar2); }
+        for (var by2 = 0; by2 < 3; by2++) { var band2 = new THREE.Mesh(new THREE.BoxGeometry(len * 0.96, 0.07, 0.07), pIron); band2.position.set(0, hU * [0.2, 0.55, 0.88][by2], 0); pgrp.add(band2); }
+        grp.add(pgrp);
+      } else if (w.kind === "door") {
         var hinge = new THREE.Group(); hinge.position.set(ax, 0, az); hinge.rotation.y = -ang;
         var panel = new THREE.Mesh(new THREE.BoxGeometry(len * 0.96, hU, 0.07), doorMat);
         panel.position.set(len / 2, hU / 2, 0); hinge.add(panel);
