@@ -9737,6 +9737,17 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     if (!def || !def.drop) return;
     if (!confirm(`Remove the map "${def.name}" from the VTT? The map leaves the switcher for everybody; its tokens, fog and drawings stay in the shared store under its key.`)) return;
     const rec = dropMaps.find(m => m.id === id);
+    /* APOC-V340 (pass-2 Cluster E §7.1): if the removed map is the ACTIVE
+       one, the fallback lands FIRST — the shared vtt_active write (the
+       same Store.mergeRow saveActiveMap wraps, with the fallback id
+       named explicitly, since currentMapId still names the map being
+       removed) is awaited BEFORE switchMap runs, so it is not starved
+       behind the switch's loader/render flood or this removal's
+       registry / storage / IndexedDB traffic; the in-page switch
+       follows immediately after, still ahead of all removal traffic.
+       Before this, the record stayed stale on the deleted map for
+       seconds. */
+    if (currentMapId === id) { await Store.mergeRow(ACTIVE_KEY, { mapId: "faerun" }); switchMap("faerun"); }
     dropMaps = dropMaps.filter(m => m.id !== id);
     await saveDropRegistry();
     if (rec && rec.path) { try { await db.storage.from(DROP_BUCKET).remove([rec.path]); } catch(e) {  } }
@@ -9744,7 +9755,6 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     const opt = $("mapSelect").querySelector(`option[value="${id}"]`);
     if (opt) opt.remove();
     delete MAPS[id];
-    if (currentMapId === id) { switchMap("faerun"); await saveActiveMap(); }
     drawStatusEl.textContent = `"${def.name}" removed from the switcher.`;
   });
   (async () => {
@@ -12287,7 +12297,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     saveRegistry: () => saveDropRegistry(),
     removeFiles: async paths => { try { await db.storage.from(DROP_BUCKET).remove(paths); } catch (e) { /* registry removal already unshares it */ } },
     idbDel: id => idbDel(id),
-    loadFaerun: async () => { switchMap("faerun"); await saveActiveMap(); }
+    loadFaerun: async () => { await Store.mergeRow(ACTIVE_KEY, { mapId: "faerun" }); switchMap("faerun"); }   /* APOC-V340: the fallback vtt_active write (the same Store.mergeRow saveActiveMap wraps, fallback id explicit) completes BEFORE switchMap — see the removal paths */
   };
 
     window.__apocAssets = {
@@ -13189,7 +13199,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1745";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1845";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -13442,6 +13452,11 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     var def = window.__apocShelf ? window.__apocShelf.def(rec.id) : null;
     var nm = rec.name || (def && def.name) || rec.id;
     if (!confirm("Remove the map \"" + nm + "\" from the repository? It leaves the shelf for everybody; its tokens, fog and drawings stay in the shared store under its key.")) return;
+    /* APOC-V340 (pass-2 Cluster E §7.1): same discipline as the
+       #dropRemoveBtn path — when the removed map is the ACTIVE one, the
+       fallback (and its shared vtt_active write) lands BEFORE this
+       removal's registry / storage traffic, not behind it. */
+    if (window.__apocShelf && window.__apocShelf.current() === rec.id) await window.__apocShelf.loadFaerun();
     if (window.__apocShelf) { window.__apocShelf.setRecs(window.__apocShelf.recs().filter(function(m){ return m.id !== rec.id; })); await window.__apocShelf.saveRegistry(); }
     var paths = [rec.path, rec.thumb].filter(Boolean);
     if (paths.length && window.__apocShelf) await window.__apocShelf.removeFiles(paths);
@@ -13450,7 +13465,6 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     if (opt) opt.remove();
     if (window.__apocShelf) window.__apocShelf.delDef(rec.id);
     if (window.__apocShelf) window.__apocShelf.idbDel(rec.id);
-    if (window.__apocShelf && window.__apocShelf.current() === rec.id) await window.__apocShelf.loadFaerun();
     lastSig = "";
     render(true);
     statusEl.textContent = "\"" + nm + "\" removed from the repository.";
@@ -21549,6 +21563,7 @@ return module.exports; })();</script>
       }
       panes.sort(function(a, b){ return (a.z - b.z) || (a.i - b.i); });
       var cache = {};
+      var photoMiss340 = false;   /* APOC-V340: set when a layer image the walk actually draws produces no drawable (undecoded / undecodable) */
       async function drawable(node){
         if (node.tagName === "CANVAS") return node;
         if (node.tagName !== "IMG") return null;
@@ -21577,7 +21592,7 @@ return module.exports; })();</script>
           var ncs = getComputedStyle(node);
           if (ncs.display === "none" || ncs.visibility === "hidden") continue;
           var dr = await drawable(node);
-          if (!dr) continue;
+          if (!dr) { if (node.tagName === "IMG" && (node.currentSrc || node.src)) photoMiss340 = true; continue; }
           g.save();
           try { g.globalAlpha = parseFloat(ncs.opacity); if (isNaN(g.globalAlpha)) g.globalAlpha = 1; } catch(e){}
           try { g.drawImage(dr, Math.round(r.left - mr.left), Math.round(r.top - mr.top), Math.round(r.width), Math.round(r.height)); } catch(e){}
@@ -21585,7 +21600,22 @@ return module.exports; })();</script>
         }
       }
       var blob = await new Promise(function(res){ cv.toBlob(res, "image/png"); });
-            if (blob && blob.size < 4000) {
+            if (blob && (blob.size < 4000 || photoMiss340)) {
+        /* APOC-V340 (pass-2 Cluster D, Take Photo): a flat PNG of a failed
+           base image runs 8.9-23 KB, so the <4000 B retry never fired and
+           the flat file downloaded as a silent "success". A missed layer
+           image now takes the same one-redraw path, after a bounded wait
+           for the map images to decode and with the drawable cache
+           dropped so the failed sources are genuinely re-fetched. */
+        if (photoMiss340) {
+          try {
+            var decs340 = [];
+            mapEl.querySelectorAll("img").forEach(function(im){ if (im.decode) decs340.push(im.decode().catch(function(){})); });
+            await Promise.race([Promise.all(decs340), new Promise(function(res){ setTimeout(res, 2500); })]);
+          } catch(e){}
+          cache = {};
+          photoMiss340 = false;
+        }
         await new Promise(function(res){ setTimeout(res, 700); });
         var g2 = cv.getContext("2d");
         g2.fillStyle = "#0b0d10"; g2.fillRect(0, 0, W, H);
@@ -21603,7 +21633,7 @@ return module.exports; })();</script>
             var ncs2 = getComputedStyle(node2);
             if (ncs2.display === "none" || ncs2.visibility === "hidden") continue;
             var dr2 = await drawable(node2);
-            if (!dr2) continue;
+            if (!dr2) { if (node2.tagName === "IMG" && (node2.currentSrc || node2.src)) photoMiss340 = true; continue; }
             g2.save();
             try { g2.globalAlpha = parseFloat(ncs2.opacity); if (isNaN(g2.globalAlpha)) g2.globalAlpha = 1; } catch(e){}
             try { g2.drawImage(dr2, Math.round(r2.left - mr.left), Math.round(r2.top - mr.top), Math.round(r2.width), Math.round(r2.height)); } catch(e){}
@@ -21612,6 +21642,7 @@ return module.exports; })();</script>
         }
         blob = await new Promise(function(res){ cv.toBlob(res, "image/png"); });
       }
+      if (photoMiss340) { flash(btn, "Photo failed"); btn.disabled = false; return; }   /* APOC-V340: a needed layer image never decoded — say so instead of downloading a flat file */
       if (!blob) { flash(btn, "Photo failed"); btn.disabled = false; return; }
       var url = URL.createObjectURL(blob);
       window.__apocLastPhoto = { url: url, size: blob.size, w: W, h: H, ts: Date.now() };
