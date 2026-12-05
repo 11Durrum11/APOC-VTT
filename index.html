@@ -3838,7 +3838,18 @@ setInterval(loadSharedEntries, 60000);
       /* APOC-V296: an atlas pin hidden by the toggle renders nothing. */
       if (mk.atlas && !atlasShown()) continue;
       /* GM-only markers are not rendered at all without GM view. */
-      if (mk.gm && !effectiveGm()) continue;
+      /* APOC-V337 (v3.37, 2026-12-04): CITY VISIBILITY EXCEPTION —
+         Shaun's standing rule: DM view on everything EXCEPT the
+         cities, which stay player view. On the city map
+         (bastion-city) a GM-only pin does not render for ANY viewer
+         on ANY screen, exactly as it already does not render in
+         player view elsewhere. This is a render filter only, keyed
+         to this map: the pin's stored record is untouched,
+         effectiveGm() is unchanged (GM editing, sets, fog/light
+         tooling and draw layers on the city keep working as they
+         do today), and on every other map DM view still shows GM
+         pins exactly as before. */
+      if (mk.gm && (currentMapId === "bastion-city" || !effectiveGm())) continue;
       desired308.set(mk.id, mk);
     }
     for (const [id, ent] of [...keyedMk308]) {
@@ -5487,7 +5498,10 @@ setInterval(loadSharedEntries, 60000);
       placeBandCache308 = { sig, levels };
     }
     const desired = new Map();
-    for (const p of places) { if (p.tray) continue; desired.set(p.id, p); }
+    /* APOC-V337: the city visibility exception covers places too —
+       a GM-only place on bastion-city renders for no viewer (see
+       the marker filter in draw()); every other map is unchanged. */
+    for (const p of places) { if (p.tray) continue; if (p.gm && currentMapId === "bastion-city") continue; desired.set(p.id, p); }
     for (const [id, ent] of [...keyedPl308]) {
       if (!desired.has(id)) { if (hoverTarget311 && hoverTarget311.kind === "place" && hoverTarget311.id === id) hoverHide311(); placesLayer.removeLayer(ent.m); keyedPl308.delete(id); keyedPlStats308.removed++; }
     }
@@ -13091,7 +13105,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1445";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1545";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
