@@ -1046,6 +1046,9 @@ body.map-expanded .stage-row{display:contents}
       <button type="button" class="btn" id="wallEraseBtn" aria-pressed="false">Erase wall / door / window</button>
       <button type="button" class="btn" id="wallClearBtn">Clear walls</button>
       <span class="field" style="flex:0 1 auto"><label for="ambientRange">Ambient darkness</label><input id="ambientRange" type="range" min="0" max="1" step="0.05" value="1" style="width:110px"></span>
+      <span class="field" style="flex:0 1 auto"><label for="atmoTint">Map mood</label><select id="atmoTint"><option value="gloom" selected>Gloom</option><option value="day">Day</option><option value="torch">Torchlit</option><option value="night">Night</option></select></span>
+      <span class="field" style="flex:0 1 auto"><label for="atmoIntensity">Light intensity</label><input id="atmoIntensity" type="range" min="0" max="2" step="0.05" value="1" style="width:110px"></span>
+      <span class="field" style="flex:0 1 auto"><label for="atmoWeather">Weather</label><select id="atmoWeather"><option value="none" selected>None</option><option value="rain">Rain</option><option value="snow">Snow</option><option value="fog">Fog</option></select></span>
       <span class="muted small" id="lightStatus"></span>
     </div>
     <div class="map-tools">
@@ -10700,7 +10703,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
 
 
     const lightKey = () => currentMapId === "faerun" ? "vtt_light" : `vtt_light_${currentMapId}`;
-  let lightState = { enabled: false, walls: [], lights: [], layerHidden: false, layerOpacity: 1, ambient: 1 };   window.__apocLightLayer = { hidden: () => lightState.layerHidden === true, opacity: () => (typeof lightState.layerOpacity === "number" ? lightState.layerOpacity : 1), setOpacityLive: v => { lightState.layerOpacity = v; renderLighting(); }, setOpacity: async v => { lightState.layerOpacity = v; renderLighting(); return saveLighting(); }, toggle: async () => { lightState.layerHidden = !(lightState.layerHidden === true); renderLighting(); const ok = await saveLighting(); if (!ok) loadLighting(true); return ok; } };   let lightPreview = false, lightEditingId = null, lightSegStart = null, lightFlickerTimer = null;
+  let lightState = { enabled: false, walls: [], lights: [], layerHidden: false, layerOpacity: 1, ambient: 1, atmo: { tint: "gloom", intensity: 1, weather: "none" } };   window.__apocLightLayer = { hidden: () => lightState.layerHidden === true, opacity: () => (typeof lightState.layerOpacity === "number" ? lightState.layerOpacity : 1), setOpacityLive: v => { lightState.layerOpacity = v; renderLighting(); }, setOpacity: async v => { lightState.layerOpacity = v; renderLighting(); return saveLighting(); }, toggle: async () => { lightState.layerHidden = !(lightState.layerHidden === true); renderLighting(); const ok = await saveLighting(); if (!ok) loadLighting(true); return ok; } };   let lightPreview = false, lightEditingId = null, lightSegStart = null, lightFlickerTimer = null;
   const wallFx = L.layerGroup().addTo(map);
   const doorFx = L.layerGroup().addTo(map);
   const doorAnimFx = L.layerGroup().addTo(map);
@@ -10786,8 +10789,10 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     if (!Store.ingestValue(lightKey(), (data && data.value) || null) && lightAppliedKey === lightKey()) return;
     lightAppliedKey = lightKey();
     const v = (data && data.value && typeof data.value === "object") ? data.value : {};
-    lightState = { enabled: !!v.enabled, walls: Array.isArray(v.walls) ? v.walls : [], lights: Array.isArray(v.lights) ? v.lights : [], layerHidden: v.layerHidden === true, layerOpacity: (typeof v.layerOpacity === "number" ? v.layerOpacity : 1), ambient: (typeof v.ambient === "number" ? Math.min(1, Math.max(0, v.ambient)) : 1) };     $("lightEnabled").checked = lightState.enabled;
+    lightState = { enabled: !!v.enabled, walls: Array.isArray(v.walls) ? v.walls : [], lights: Array.isArray(v.lights) ? v.lights : [], layerHidden: v.layerHidden === true, layerOpacity: (typeof v.layerOpacity === "number" ? v.layerOpacity : 1), ambient: (typeof v.ambient === "number" ? Math.min(1, Math.max(0, v.ambient)) : 1), atmo: atmoNorm351(v.atmo) };     $("lightEnabled").checked = lightState.enabled;
     if ($("ambientRange")) $("ambientRange").value = lightState.ambient;
+    atmoSyncControls351();
+    try { renderAtmo351(); } catch (e) {}
     window.__apocLightLoadedFor = forMap271;
     window.__apocLightOn = lightState.enabled;
     renderLighting();
@@ -10821,7 +10826,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     flickerTints = [];     window.__apocLightOn = lightState.enabled;
     const playerView = !effectiveGm() || lightPreview;
     const lightOpF = (typeof lightState.layerOpacity === "number" ? lightState.layerOpacity : 1);
-    const ambF = (typeof lightState.ambient === "number" ? lightState.ambient : 1);         if (lightState.layerHidden !== true && effectiveGm() && !lightPreview) {       for (const w of lightState.walls) {
+    const ambF = (typeof lightState.ambient === "number" ? lightState.ambient : 1) * atmoShade351();         if (lightState.layerHidden !== true && effectiveGm() && !lightPreview) {       for (const w of lightState.walls) {
         const a = toLatLng(w.a[0], w.a[1]), b = toLatLng(w.b[0], w.b[1]);
         if (w.kind === "door") { if (w.style === "portcullis") { const vis = drawPortcullisGm(a, b, w); addDoorHit(a, b, w, vis); } else { const vis = L.polyline([a, b], { pane: "layerGm", color: w.open ? "#58b368" : "#e07b39", weight: 5, dashArray: w.open ? "3 6" : null, interactive: false }); wallFx.addLayer(vis); if (w.open && !doorAnimating.has(w)) wallFx.addLayer(L.polyline([a, doorLeafEndLL(w)], { pane: "layerGm", color: "#58b368", weight: 5, interactive: false })); addDoorHit(a, b, w, vis); } }
         else if (w.kind === "window") {           wallFx.addLayer(L.polyline([a, b], { pane: "layerGm", color: "#3d7ea6", weight: 5, opacity: 0.9, dashArray: w.open ? "3 6" : null, interactive: false }));
@@ -11057,6 +11062,138 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
      the Lighting set gains the ambient-darkness slider. */
   for (const [bid, mode] of [["toolWallBtn", "wall"], ["toolDoorBtn", "door"], ["toolWindowBtn", "window"]]) { const b = $(bid); if (b) b.addEventListener("click", () => setLightArmed(armedMode === mode ? null : mode)); }
   if ($("ambientRange")) $("ambientRange").addEventListener("input", async () => { lightState.ambient = Math.min(1, Math.max(0, parseFloat($("ambientRange").value))); renderLighting(); await saveLighting(); });
+  /* APOC-V351 (land368, DA-parity phase PF) — LIGHT & ATMOSPHERE IN 2D.
+     The 3D view has mood presets (tdApplyMood: Day/Torchlit/Night/Gloom);
+     the 2D map now rides the same family. State is ONE additive optional
+     field on the existing per-map lighting row (vtt_light[_<id>], the row
+     saveLighting/loadLighting already own): lightState.atmo =
+     { tint: "gloom"|"day"|"torch"|"night", intensity: 0..2 (1 = the
+     rendering exactly as before PF), weather: "none"|"rain"|"snow"|"fog" }.
+     Absent field = the defaults above, so every existing map renders
+     unchanged except the Gloom grade. CANON (Fog of Life): the world is
+     grey and sunless — Gloom is the default and stays neutral grey, Day
+     is a flat grey daylight, no preset renders a sun or a blue sky.
+     The tint is a display grade over the 2D map; intensity scales the
+     player-view darkness shading (renderLighting's ambF) and the tint's
+     own strength. Weather is a display-only canvas layer above the map
+     and below the UI (pointer-events none, light alpha): it writes
+     NOTHING per frame — only the chosen state persists, through
+     saveLighting, exactly like ambient. The TV/display copy loads the
+     same row through loadLighting, so it renders the same tint+weather
+     with no extra path. Particle counts are capped (rain 110 / snow 80 /
+     fog 12) and the loop stops when the document is hidden, mirroring
+     the CONVERSION-CONTRACT restraint budget and manageFlicker's
+     hidden-pause discipline. */
+  const ATMO_TINTS351 = {
+    gloom: [108, 110, 114, 0.26],
+    day: [186, 184, 176, 0.15],
+    torch: [255, 148, 48, 0.15],
+    night: [22, 26, 34, 0.38]
+  };
+  function atmoNorm351(a){
+    const d = { tint: "gloom", intensity: 1, weather: "none" };
+    if (!a || typeof a !== "object") return d;
+    if (ATMO_TINTS351[a.tint]) d.tint = a.tint;
+    if (typeof a.intensity === "number" && isFinite(a.intensity)) d.intensity = Math.min(2, Math.max(0, a.intensity));
+    if (a.weather === "rain" || a.weather === "snow" || a.weather === "fog") d.weather = a.weather;
+    return d;
+  }
+  function atmoState351(){ if (!lightState.atmo) lightState.atmo = atmoNorm351(null); return lightState.atmo; }
+  /* intensity 1 = shade exactly as pre-PF; 0 = up to twice the shade
+     (capped), 2 = no shade. Tint alpha scales linearly with intensity. */
+  function atmoShade351(){ const i = atmoState351().intensity; return Math.min(1.6, Math.max(0, 2 - i)); }
+  let atmoEls351 = null;
+  function atmoEnsureEls351(){
+    if (atmoEls351 && atmoEls351.tint.isConnected) return atmoEls351;
+    const cont = map.getContainer(); if (!cont) return null;
+    if (getComputedStyle(cont).position === "static") cont.style.position = "relative";
+    const tint = document.createElement("div");
+    tint.id = "atmoTint351";
+    tint.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:650;opacity:0";
+    const wx = document.createElement("canvas");
+    wx.id = "atmoWx351";
+    wx.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:660";
+    cont.appendChild(tint); cont.appendChild(wx);
+    atmoEls351 = { tint, wx };
+    atmoWxResize351();
+    return atmoEls351;
+  }
+  function atmoSyncControls351(){
+    const a = atmoState351();
+    if ($("atmoTint")) $("atmoTint").value = a.tint;
+    if ($("atmoIntensity")) $("atmoIntensity").value = a.intensity;
+    if ($("atmoWeather")) $("atmoWeather").value = a.weather;
+  }
+  function renderAtmo351(){
+    const els = atmoEnsureEls351(); if (!els) return;
+    const a = atmoState351(), t = ATMO_TINTS351[a.tint] || ATMO_TINTS351.gloom;
+    const alpha = Math.min(0.85, t[3] * a.intensity);
+    els.tint.style.background = "rgba(" + t[0] + "," + t[1] + "," + t[2] + "," + alpha.toFixed(3) + ")";
+    els.tint.style.opacity = "1";
+    if (a.weather === "none") atmoWxStop351(); else atmoWxStart351();
+  }
+  let atmoWx351 = { raf: 0, parts: [], kind: "none", frames: 0, running: false, drawMs: 0 };
+  function atmoWxResize351(){
+    const els = atmoEls351; if (!els) return;
+    const r = els.wx.parentElement.getBoundingClientRect();
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    els.wx.width = Math.max(2, Math.round(r.width * dpr));
+    els.wx.height = Math.max(2, Math.round(r.height * dpr));
+    if (atmoWx351.kind !== "none") atmoWxSeed351(atmoWx351.kind);
+  }
+  function atmoWxSeed351(kind){
+    const els = atmoEls351; if (!els) return;
+    const W = els.wx.width, H = els.wx.height, P = [];
+    if (kind === "rain") for (let i = 0; i < 110; i++) P.push({ x: Math.random() * (W + 80) - 40, y: Math.random() * H, l: 10 + Math.random() * 14, s: 620 + Math.random() * 380 });
+    else if (kind === "snow") for (let i = 0; i < 80; i++) P.push({ x: Math.random() * W, y: Math.random() * H, r: 1 + Math.random() * 2.2, s: 26 + Math.random() * 42, ph: Math.random() * 6.28 });
+    else if (kind === "fog") for (let i = 0; i < 12; i++) P.push({ x: Math.random() * W, y: Math.random() * H, r: (0.22 + Math.random() * 0.3) * W, s: 6 + Math.random() * 10, ph: Math.random() * 6.28 });
+    atmoWx351.parts = P; atmoWx351.kind = kind;
+  }
+  function atmoWxStop351(){
+    if (atmoWx351.raf) cancelAnimationFrame(atmoWx351.raf);
+    atmoWx351.raf = 0; atmoWx351.running = false; atmoWx351.kind = "none"; atmoWx351.parts = [];
+    const els = atmoEls351; if (els) { const ctx = els.wx.getContext("2d"); if (ctx) ctx.clearRect(0, 0, els.wx.width, els.wx.height); }
+  }
+  function atmoWxStart351(){
+    const els = atmoEnsureEls351(); if (!els) return;
+    const kind = atmoState351().weather;
+    if (kind === "none") { atmoWxStop351(); return; }
+    if (atmoWx351.kind !== kind || !atmoWx351.parts.length) { atmoWxResize351(); atmoWxSeed351(kind); }
+    if (atmoWx351.running) return;
+    if (document.hidden || document.visibilityState === "hidden") return;
+    atmoWx351.running = true;
+    let last = performance.now();
+    const step = now => {
+      if (!atmoWx351.running) return;
+      if (document.hidden || document.visibilityState === "hidden") { atmoWx351.running = false; atmoWx351.raf = 0; return; }
+      const dt = Math.min(0.05, (now - last) / 1000); last = now;
+      const c = atmoEls351 && atmoEls351.wx, ctx = c && c.getContext("2d");
+      if (!ctx) { atmoWx351.running = false; atmoWx351.raf = 0; return; }
+      const W = c.width, H = c.height, k = atmoWx351.kind, P = atmoWx351.parts;
+      const drawT0 = performance.now();
+      ctx.clearRect(0, 0, W, H);
+      if (k === "rain") {
+        ctx.strokeStyle = "rgba(198,204,214,0.34)"; ctx.lineWidth = Math.max(1, W / 1400); ctx.beginPath();
+        for (const p of P) { p.y += p.s * dt; p.x -= p.s * 0.18 * dt; if (p.y > H + 20) { p.y = -20; p.x = Math.random() * (W + 80) - 40; } ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.l * 0.18, p.y + p.l); }
+        ctx.stroke();
+      } else if (k === "snow") {
+        ctx.fillStyle = "rgba(232,236,242,0.5)";
+        for (const p of P) { p.y += p.s * dt; p.x += Math.sin(now / 900 + p.ph) * 12 * dt; if (p.y > H + 4) { p.y = -4; p.x = Math.random() * W; } ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.2832); ctx.fill(); }
+      } else if (k === "fog") {
+        for (const p of P) { p.x += p.s * dt; if (p.x - p.r > W) p.x = -p.r; const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r); const a = 0.055 + 0.02 * Math.sin(now / 2400 + p.ph); g.addColorStop(0, "rgba(168,170,174," + a.toFixed(3) + ")"); g.addColorStop(1, "rgba(168,170,174,0)"); ctx.fillStyle = g; ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2); }
+      }
+      atmoWx351.frames++;
+      atmoWx351.drawMs += performance.now() - drawT0;
+      atmoWx351.raf = requestAnimationFrame(step);
+    };
+    atmoWx351.raf = requestAnimationFrame(step);
+  }
+  if ($("atmoTint")) $("atmoTint").addEventListener("change", async () => { atmoState351().tint = $("atmoTint").value; renderAtmo351(); await saveLighting(); });
+  if ($("atmoIntensity")) $("atmoIntensity").addEventListener("input", async () => { atmoState351().intensity = Math.min(2, Math.max(0, parseFloat($("atmoIntensity").value))); renderAtmo351(); renderLighting(); await saveLighting(); });
+  if ($("atmoWeather")) $("atmoWeather").addEventListener("change", async () => { atmoState351().weather = $("atmoWeather").value; renderAtmo351(); await saveLighting(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden || document.visibilityState === "hidden") { if (atmoWx351.raf) cancelAnimationFrame(atmoWx351.raf); atmoWx351.raf = 0; atmoWx351.running = false; } else if (atmoState351().weather !== "none") atmoWxStart351(); });
+  window.addEventListener("resize", () => { if (atmoEls351) atmoWxResize351(); });
+  window.__apocAtmo351 = { state: () => JSON.parse(JSON.stringify(atmoState351())), stats: () => ({ running: atmoWx351.running, frames: atmoWx351.frames, kind: atmoWx351.kind, count: atmoWx351.parts.length, avgDrawMs: atmoWx351.frames ? Math.round(atmoWx351.drawMs / atmoWx351.frames * 100) / 100 : 0 }), tintEl: () => document.getElementById("atmoTint351"), wxEl: () => document.getElementById("atmoWx351") };
   window.__apocLightTest.armed = () => armedMode;
   window.__apocLightTest.state = () => lightState;
   map.on("zoomend", () => { if (lightState.enabled) { try { renderLighting(); } catch (e) {} } });
@@ -13577,7 +13714,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0325";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0340";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
