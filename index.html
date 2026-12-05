@@ -6304,7 +6304,23 @@ setInterval(loadSharedEntries, 60000);
        an unchanged settings row assigns nothing and redraws nothing.
        Returns whether it applied, so followers (the lighting
        satellite's repaint) can sit behind the same gate. */
-    if (!Store.ingestValue(vttKey(), (data && data.value) || null) && settingsAppliedKey === vttKey()) return false;
+    if (!Store.ingestValue(vttKey(), (data && data.value) || null) && settingsAppliedKey === vttKey()) {
+      /* APOC-V344 (land361): switchMap clears gridCellOverride on every
+         switch (the APOC-V334 reset), but this gate then skipped the
+         re-apply — so a calibrated cell silently reverted to the map's
+         def pitch after reload / switch-back while the row (and the
+         solved gridOX/gridOY, which switchMap never clears) kept it:
+         a misaligned grid with no visible sign, masked whenever the
+         solved cell happened to equal the def cell. When the gate
+         skips the full apply, still re-derive the cell from THIS map's
+         own resolved row — into a cleared override only, so a live
+         grid-size slider drag (override >= 10 while dragging) is
+         never fought, and a row carrying cell 0 changes nothing. */
+      const row344 = (data && data.value && typeof data.value === "object") ? data.value : {};
+      const cell344 = Number(row344.cell) || 0;
+      if (gridCellOverride === 0 && cell344 > 0) { gridCellOverride = cell344; syncGridSize295(); if (gridOn) drawGrid(); }
+      return false;
+    }
     settingsAppliedKey = vttKey();
     /* APOC-V334 (land351): a map's settings resolve from THIS map's own
        defaults — the page's built-in values (feetPerSquare 5, unit "ft",
@@ -13253,7 +13269,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0002";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0033";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
