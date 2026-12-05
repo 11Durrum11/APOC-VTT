@@ -1254,6 +1254,8 @@ body.map-expanded .stage-row{display:contents}
       <button type="button" class="btn" id="tplAnchorBtn" hidden>Anchor to token</button>
       <button type="button" class="btn danger" id="drawDelSelBtn" hidden>Delete selected</button>
       <button type="button" class="btn" id="drawDoorBtn" hidden aria-pressed="false">Working door</button>
+      <button type="button" class="btn" id="drawTintBtn" hidden>Tint</button>
+      <button type="button" class="btn" id="drawTintClearBtn" hidden>No tint</button>
       <span class="muted small" id="drawStatus"></span>
       <button type="button" class="btn" id="fsBtn">Full screen</button>
       <button type="button" class="btn" id="view3dBtn">3D view</button>
@@ -4745,7 +4747,13 @@ setInterval(loadSharedEntries, 60000);
               continue;
             }
             if (ch.patch) {
-              if (idx.has(id)) Object.assign(arr[idx.get(id)], storeClone323(ch.patch));
+              /* APOC-V354: storeRecordDiff323 marks a REMOVED field
+                 as patch[k] === undefined, but the JSON clone drops
+                 undefined values and Object.assign cannot delete —
+                 so a field removal (e.g. clearing a stamp's tint)
+                 merged back to the fresh row and the write was
+                 silently skipped. Honour the deletion explicitly. */
+              if (idx.has(id)) { const tgt354 = arr[idx.get(id)]; Object.assign(tgt354, storeClone323(ch.patch)); for (const k of Object.keys(ch.patch)) if (ch.patch[k] === undefined) delete tgt354[k]; }
               else if (ch.canon !== undefined) {
                 /* APOC-V310: resolve the patch against the stored
                    id-less (or differently id'd) copy by canon, land
@@ -4753,7 +4761,7 @@ setInterval(loadSharedEntries, 60000);
                    store can address it from now on. */
                 let ci = arr.findIndex(r => r && !r.id && markersCanonEq(r, ch.canon));
                 if (ci < 0) ci = arr.findIndex(r => r && drawCanonEqNoId310(r, ch.canon));
-                if (ci >= 0) { const tgt = arr[ci]; Object.assign(tgt, storeClone323(ch.patch)); tgt.id = id; idx.set(id, ci); }
+                if (ci >= 0) { const tgt = arr[ci]; Object.assign(tgt, storeClone323(ch.patch)); for (const k of Object.keys(ch.patch)) if (ch.patch[k] === undefined) delete tgt[k]; tgt.id = id; idx.set(id, ci); }
                 else dropped++;
               }
               else dropped++;
@@ -8603,21 +8611,67 @@ setInterval(loadSharedEntries, 60000);
       im.src = src;
     });
   }
+  /* APOC-V354 (PI, DA-parity #9/#10): a stamp's rendered footprint in
+     cells, unrotated — the dims every consumer already reads. Prop
+     stamps draw from the record's fw/fh (the same fields the 3D
+     conversion and the walk-in view build from; PROP_DEFS is only
+     the fallback for records that carry neither), model stamps from
+     fw/fh, image/symbol stamps from size (height via ar). */
+  function stampDimsOf(it){
+    if (it.prop) { const d = (typeof PROP_DEFS !== "undefined" && PROP_DEFS[it.prop]) || null; return [ (typeof it.fw === "number" && it.fw > 0) ? it.fw : (d ? d.fw : (it.size || 2)), (typeof it.fh === "number" && it.fh > 0) ? it.fh : (d ? d.fh : (it.size || 2)) ]; }
+    if (it.model3d) return [ (typeof it.fw === "number" && it.fw > 0) ? it.fw : (it.size || 2), (typeof it.fh === "number" && it.fh > 0) ? it.fh : (it.size || 2) ];
+    const w = it.size || 2; return [w, it.ar ? w / it.ar : w];
+  }
+  /* APOC-V354: uniform free scale by factor f about the stamp's
+     centre — x/y/rot are never touched. Writes only the fields the
+     renderers already read: size (2D image/symbol stamps, hit
+     tests, 3D sprites) and fw/fh (prop + model stamps: 2D prop
+     rendering above, the 3D conversion, the walk-in view). Width
+     clamps to [0.2, 60] cells; the applied factor follows the
+     clamp so the aspect never distorts. */
+  function stampScaleBy(it, f){
+    const d = stampDimsOf(it);
+    const W = Math.max(0.2, Math.min(60, d[0] * f)), f2 = W / d[0], H = d[1] * f2;
+    const r3 = v => Math.round(v * 1000) / 1000;
+    it.size = r3(it.prop ? W : (it.size || d[0]) * f2);
+    if (it.prop || it.model3d) { it.fw = r3(W); it.fh = r3(H); }
+    else {
+      if (typeof it.fw === "number" && it.fw > 0) it.fw = r3(it.fw * f2);
+      if (typeof it.fh === "number" && it.fh > 0) it.fh = r3(it.fh * f2);
+    }
+  }
+  /* APOC-V354 (#10): per-stamp tint as a colour multiply — the same
+     multiply the 3D materials get. In 2D it is an SVG feColorMatrix
+     diagonal (r,g,b scaled by the tint's channels, alpha untouched)
+     referenced from the stamp's own img/span; no tint field = no
+     filter = the original art, byte-for-byte the old rendering. */
+  function stampTintFx(it){
+    const m = /^#?([0-9a-f]{6})$/i.exec(String((it && it.tint) || ""));
+    if (!m) return null;
+    const n = parseInt(m[1], 16), r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    const id = "apoc-tint-" + m[1].toLowerCase();
+    return { css: `filter:url(#${id})`, defs: `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="${id}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${r} 0 0 0 0 0 ${g} 0 0 0 0 0 ${b} 0 0 0 0 0 1 0"/></filter></svg>` };
+  }
   function stampIcon(it, opacity){
     const px = Math.max(18, Math.min(520, Math.round(CELL * (it.size || 2) * Math.pow(2, map.getZoom()))));
     const rot = it.rot || 0, op = typeof opacity === "number" ? opacity : 1;
+    const tf = stampTintFx(it), tfCss = tf ? `;${tf.css}` : "", tfDefs = tf ? tf.defs : "";
     let inner;
     if (it.prop && typeof PROP_ART !== "undefined" && PROP_ART[it.prop]) {
       const pa = propArtURL(it.prop, it.rot || 0); const arSrc = it.steam && it.img ? it.img : pa.url;
       const cellPx = CELL * Math.pow(2, map.getZoom());
-      const iw = Math.max(18, Math.min(900, Math.round(cellPx * pa.w))), ih = Math.max(18, Math.min(900, Math.round(cellPx * pa.h)));
-      inner = `<img src="${arSrc}" alt="" style="width:${iw}px;height:${ih}px;opacity:${op}${arSrc !== pa.url ? `;transform:rotate(${rot}deg)` : ""}">`;
+      /* APOC-V354: the record's fw/fh size the icon (propArtURL's
+         w/h are the ASSET's native dims — the fallback only, and
+         its rot swap is mirrored on the record dims). */
+      const sd = stampDimsOf(it), rw = rot ? sd[1] : sd[0], rh = rot ? sd[0] : sd[1];
+      const iw = Math.max(18, Math.min(900, Math.round(cellPx * rw))), ih = Math.max(18, Math.min(900, Math.round(cellPx * rh)));
+      inner = `${tfDefs}<img src="${arSrc}" alt="" style="width:${iw}px;height:${ih}px;opacity:${op}${arSrc !== pa.url ? `;transform:rotate(${rot}deg)` : ""}${tfCss}">`;
       return L.divIcon({ className: "stamp-icon", html: inner, iconSize: [iw, ih], iconAnchor: [iw / 2, ih / 2] });
     }
-    if (it.img) { const ih = it.ar ? Math.max(12, Math.round(px / it.ar)) : px; inner = `<img src="${esc(it.img)}" alt="" style="width:${px}px;height:${ih}px;transform:rotate(${rot}deg);opacity:${op}">`; return L.divIcon({ className: "stamp-icon", html: inner, iconSize: [px, ih], iconAnchor: [px / 2, ih / 2] }); }
+    if (it.img) { const ih = it.ar ? Math.max(12, Math.round(px / it.ar)) : px; inner = `${tfDefs}<img src="${esc(it.img)}" alt="" style="width:${px}px;height:${ih}px;transform:rotate(${rot}deg);opacity:${op}${tfCss}">`; return L.divIcon({ className: "stamp-icon", html: inner, iconSize: [px, ih], iconAnchor: [px / 2, ih / 2] }); }
     else {
       const hex = LIB_HEX[it.color] || LIB_HEX.amber;
-      inner = `<span class="lib-sym" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.52)}px;background:${hex}33;border:2px solid ${hex};transform:rotate(${rot}deg);opacity:${op}">${esc(it.sym || "?")}</span>`;
+      inner = `${tfDefs}<span class="lib-sym" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.52)}px;background:${hex}33;border:2px solid ${hex};transform:rotate(${rot}deg);opacity:${op}${tfCss}">${esc(it.sym || "?")}</span>`;
     }
     return L.divIcon({ className: "stamp-icon", html: inner, iconSize: [px, px], iconAnchor: [px / 2, px / 2] });
   }
@@ -8736,7 +8790,7 @@ setInterval(loadSharedEntries, 60000);
     if (it.type === "rect") return { x: it.x, y: it.y, w: it.w, h: it.h };
     if (it.type === "circle") { const ry = it.r * MW / MH; return { x: it.x - it.r, y: it.y - ry, w: it.r * 2, h: ry * 2 }; }
     if (it.type === "ellipse") return { x: it.x - it.rx, y: it.y - it.ry, w: it.rx * 2, h: it.ry * 2 };
-    if (it.type === "stamp") { const w = (it.size || 2) * CELL / MW * 100, h = (it.size || 2) * CELL / MH * 100; return { x: it.x - w / 2, y: it.y - h / 2, w, h }; }
+    if (it.type === "stamp") { const sd = (it.prop || it.model3d) ? stampDimsOf(it) : [it.size || 2, it.size || 2]; const w = sd[0] * CELL / MW * 100, h = sd[1] * CELL / MH * 100; return { x: it.x - w / 2, y: it.y - h / 2, w, h }; }
     if (it.type === "template") { const half = (it.sizeFt || 20) / feetPerSquare * CELL / 2; return { x: it.x - half / MW * 100, y: it.y - half / MH * 100, w: half / MW * 200, h: half / MH * 200 }; }
     if (it.type === "ash") { const r = (it.rSq || 3) * CELL; return { x: it.x - r / MW * 100, y: it.y - r / MH * 100, w: r / MW * 200, h: r / MH * 200 }; }
     return { x: it.x - 2, y: it.y - 1.5, w: 8, h: 3 };
@@ -8774,6 +8828,12 @@ setInterval(loadSharedEntries, 60000);
     if (!items.length) { selItem = null; selExtra = []; }
     const ok = items.length > 0;
     $("drawDupBtn").hidden = $("drawDelSelBtn").hidden = $("drawFrontBtn").hidden = $("drawBackBtn").hidden = !ok;
+    /* APOC-V354 (PI #10): the Tint buttons ride the same selection —
+       Tint whenever exactly one stamp is selected, No tint only
+       while that stamp carries a tint. */
+    const singleStamp354 = items.length === 1 && items[0].type === "stamp";
+    $("drawTintBtn").hidden = !singleStamp354;
+    $("drawTintClearBtn").hidden = !(singleStamp354 && items[0].tint);
     apocDoorBtnSync(items);
     $("tplAnchorBtn").hidden = !(items.length === 1 && items[0].type === "template");
     if (items.length === 1 && items[0].type === "template" && items[0].anchor) $("tplAnchorBtn").textContent = "Unanchor";
@@ -8783,6 +8843,7 @@ setInterval(loadSharedEntries, 60000);
       artFx.addLayer(L.rectangle([toLatLng(b.x, b.y), toLatLng(b.x + b.w, b.y + b.h)], { color: "#e8a33d", weight: 2, dashArray: "6 4", fill: false, interactive: false }));
     }
     if (items.length === 1 && (items[0].type === "template" || items[0].type === "ash")) renderTplHandles(items[0]);
+    else if (items.length === 1 && items[0].type === "stamp") renderStampHandle(items[0]);
     else clearTplHandles();
   }
   function clearSelection(){ selItem = null; selExtra = []; selDrag = null; renderSelection(); }
@@ -8804,6 +8865,40 @@ setInterval(loadSharedEntries, 60000);
     selItem = copies[0]; selExtra = copies.slice(1);
     const ok = await saveDraw(); renderDraw(); renderSelection();
     drawStatusEl.textContent = ok ? "Duplicated." : "Duplicate didn't save — refreshed.";
+    if (!ok) loadDraw(true);
+  });
+  /* APOC-V354 (PI #10): per-stamp tint from the page's own colour
+     wheel — the same toggleWheelFor surface the token and light
+     forms use. Wheel picks re-render the stamp live with NO save;
+     the commit is debounced, so one tinting settles as exactly one
+     saveDraw (one draw write). No tint = the field is deleted and
+     the stamp renders its original art again. */
+  let stampTintTimer354 = null;
+  $("drawTintBtn").addEventListener("click", () => {
+    const it = selItem;
+    if (!it || it.type !== "stamp") return;
+    toggleWheelFor((hex) => {
+      if (selItem !== it || !drawItems.includes(it)) { window.__wheelApply = null; setDrawColor(hex); return; }
+      if (it.tint === hex) return;
+      it.tint = hex;
+      renderDraw(); renderSelection();
+      clearTimeout(stampTintTimer354);
+      stampTintTimer354 = setTimeout(async () => {
+        if (!drawItems.includes(it)) return;
+        const ok = await saveDraw();
+        renderDraw(); renderSelection();
+        drawStatusEl.textContent = ok ? "Tint saved — the table sees it." : "Tint didn't save — refreshed.";
+        if (!ok) loadDraw(true);
+      }, 600);
+    }, it.tint || "#e8a33d");
+  });
+  $("drawTintClearBtn").addEventListener("click", async () => {
+    const it = selItem;
+    if (!it || it.type !== "stamp" || !it.tint) return;
+    clearTimeout(stampTintTimer354);
+    delete it.tint;
+    const ok = await saveDraw(); renderDraw(); renderSelection();
+    drawStatusEl.textContent = ok ? "Tint removed — the table sees it." : "Tint didn't save — refreshed.";
     if (!ok) loadDraw(true);
   });
   document.addEventListener("keydown", e => {
@@ -9200,6 +9295,17 @@ setInterval(loadSharedEntries, 60000);
     if (tool === "pick") { pickColor(p); return; }
     if (tool === "bucket") { bucketFill(p); return; }
     if (tool === "select") {
+      /* APOC-V354 (PI #9): a press on the selected stamp's scale
+         handle starts a scale drag instead of a move. */
+      if (stampHandleMk354 && selItem && selItem.type === "stamp") {
+        const hp354 = stampHandlePos(selItem);
+        const a354 = map.latLngToContainerPoint(e.latlng), b354 = map.latLngToContainerPoint(toLatLng(hp354.x, hp354.y));
+        if (Math.hypot(a354.x - b354.x, a354.y - b354.y) < 18) {
+          const it354 = selItem, c354 = [it354.x / 100 * MW, it354.y / 100 * MH];
+          stampScaleDrag354 = { it: it354, orig: { size: it354.size, fw: it354.fw, fh: it354.fh }, d0: Math.max(1, Math.hypot(hp354.x / 100 * MW - c354[0], hp354.y / 100 * MH - c354[1])) };
+          return;
+        }
+      }
       if (patch) {
         const pb = patchBoundsPct();
         if (p.x >= pb.x && p.x <= pb.x + pb.w && p.y >= pb.y && p.y <= pb.y + pb.h) { patchDrag = { last: p }; return; }
@@ -9225,6 +9331,16 @@ setInterval(loadSharedEntries, 60000);
   map.on("mousemove", e => {
     if (isProjecting()) return;
     const p = toXY(e.latlng);
+    if (stampScaleDrag354) {
+      const sd = stampScaleDrag354, it = sd.it;
+      const c = [it.x / 100 * MW, it.y / 100 * MH];
+      const d = Math.hypot(p.x / 100 * MW - c[0], p.y / 100 * MH - c[1]);
+      it.size = sd.orig.size; it.fw = sd.orig.fw; it.fh = sd.orig.fh;
+      stampScaleBy(it, d / sd.d0);
+      if (stampHandleMk354) { const np = stampHandlePos(it); stampHandleMk354.mk.setLatLng(toLatLng(np.x, np.y)); stampHandleMk354.label.setLatLng(toLatLng(np.x, np.y)); stampHandleMk354.label.setIcon(stampHandleMk354.labelIcon()); }
+      renderDraw();
+      return;
+    }
     if (patchDrag && patch) { movePatch(p); return; }
     if (selRect) { selRect.cur = p; drawSelRect(); return; }
     if (selDrag && selItem) {
@@ -9238,6 +9354,7 @@ setInterval(loadSharedEntries, 60000);
   });
   map.on("mouseup", async e => {
     const p = toXY(e.latlng);
+    if (stampScaleDrag354) { await stampScaleCommit354(); return; }
     if (patchDrag) patchDrag = null;
     if (selRect) {
       const r = { x: Math.min(selRect.p0.x, selRect.cur.x), y: Math.min(selRect.p0.y, selRect.cur.y), w: Math.abs(selRect.cur.x - selRect.p0.x), h: Math.abs(selRect.cur.y - selRect.p0.y) };
@@ -10320,7 +10437,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
   });
 
     let tplHandles = [];
-  function clearTplHandles(){ for (const m of tplHandles) artFx.removeLayer(m); tplHandles = []; }
+  function clearTplHandles(){ for (const m of tplHandles) artFx.removeLayer(m); tplHandles = []; stampHandleMk354 = null; }
   function tplCenter(it){
     if (it.type === "template" && it.anchor) { const tk = tokens.find(t => t.id === it.anchor); if (tk) return { x: tk.x, y: tk.y }; }
     return { x: it.x, y: it.y };
@@ -10354,6 +10471,55 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     if (it.shape === "cone" || it.shape === "line") { it.sizeFt = feet; it.angle = Math.round(Math.atan2(dyu, dxu) * 180 / Math.PI); }
     else if (it.shape === "square") { it.sizeFt = Math.max(1, Math.round(dist / CELL * feetPerSquare * Math.SQRT2)); it.angle = Math.round(Math.atan2(dyu, dxu) * 180 / Math.PI - 45); }
     else it.sizeFt = feet;
+  }
+  /* APOC-V354 (PI #9): free-scale handle for a single selected
+     stamp — the template handles' own visual pattern (a marker on
+     artFx with the .tpl-handle disc + a size label). The handle
+     sits on the stamp's rendered corner (its footprint corner
+     turned by its rot); dragging scales UNIFORMLY by the pointer's
+     distance-from-centre ratio, anchored at the centre — x, y and
+     rot never move. The drag restores the drag-start record before
+     each apply, so the factor is always measured from the
+     committed size, never compounded, and ONE saveDraw lands on
+     release. */
+  function stampHandlePos(it){
+    const sd = stampDimsOf(it);
+    const a = (it.rot || 0) * Math.PI / 180, ox = sd[0] * CELL / 2, oy = sd[1] * CELL / 2;
+    const rx = ox * Math.cos(a) - oy * Math.sin(a), ry = ox * Math.sin(a) + oy * Math.cos(a);
+    return { x: it.x + rx / MW * 100, y: it.y + ry / MH * 100 };
+  }
+  function stampSizeLabel(it){
+    const sd = stampDimsOf(it), r1 = v => Math.round(v * 10) / 10;
+    return sd[0] === sd[1] ? `${r1(sd[0])} sq` : `${r1(sd[0])} × ${r1(sd[1])} sq`;
+  }
+  /* The handle is DRIVEN by the draw machine's own map
+     mousedown/mousemove/mouseup handlers below (the idiom every
+     other draw drag uses), not by Leaflet marker-drag: the marker
+     is the visual, sized and styled exactly like the template
+     handles, and the press is claimed by the select tool when it
+     lands on the handle (within 18 container px of its point). */
+  let stampHandleMk354 = null, stampScaleDrag354 = null;
+  /* APOC-V354: commit a stamp scale drag (one save). Called from
+     the draw machine's map mouseup; a window-level mouseup below
+     covers releases that land outside the map container, so a
+     drag can never wedge half-committed. */
+  async function stampScaleCommit354() {
+    const sd = stampScaleDrag354; if (!sd) return;
+    stampScaleDrag354 = null;
+    const ok = await saveDraw();
+    renderDraw(); renderSelection();
+    drawStatusEl.textContent = ok ? `${stampSizeLabel(sd.it)} — saved.` : "Resize didn't save — refreshed.";
+    if (!ok) loadDraw(true);
+  }
+  window.addEventListener("mouseup", () => { if (stampScaleDrag354) stampScaleCommit354(); });
+  function renderStampHandle(it){
+    clearTplHandles();
+    const hp = stampHandlePos(it);
+    const labelIcon = () => L.divIcon({ className: "atlas-icon", html: `<span class="ruler-label">${stampSizeLabel(it)}</span>`, iconAnchor: [-16, 12] });
+    const sizeMk = L.marker(toLatLng(hp.x, hp.y), { draggable: false, icon: L.divIcon({ className: "tpl-handle-icon", html: '<span class="tpl-handle"></span>', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(artFx);
+    const label = L.marker(toLatLng(hp.x, hp.y), { interactive: false, icon: labelIcon() }).addTo(artFx);
+    tplHandles.push(sizeMk, label);
+    stampHandleMk354 = { mk: sizeMk, label, labelIcon };
   }
   function renderTplHandles(it){
     clearTplHandles();
@@ -13443,7 +13609,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     const files = { map: "_diff.jpg", normalMap: "_nor.jpg", roughnessMap: "_rough.jpg" };
     for (const k in files) {
       const im = new Image(); im.crossOrigin = "anonymous";
-      im.onload = () => { const t = new THREE.Texture(im); t.needsUpdate = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx || 1, ry || 1); t.anisotropy = 4; mat[k] = t; if (k === "map") mat.color.set(0xffffff); mat.needsUpdate = true; };
+      im.onload = () => { const t = new THREE.Texture(im); t.needsUpdate = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx || 1, ry || 1); t.anisotropy = 4; mat[k] = t; if (k === "map") mat.color.set(mat.userData.apocTintMul || 0xffffff); mat.needsUpdate = true; };
       im.onerror = () => {  };
       im.src = TD3D_BASE + "tex/" + set + files[k];
     }
@@ -13466,7 +13632,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       undefined,
       () => { const rec = TD.modelCache[key]; rec.loading = false; rec.failed = true; const cbs = rec.cbs; rec.cbs = []; cbs.forEach(f => f(null)); });
   }
-  function tdApplyModel(grp, key, fw, fh){
+  function tdApplyModel(grp, key, fw, fh, tint){
     tdLoadModel(key, scene => {
       if (!scene) return;       const inst = scene.clone(true);
       const bb = new THREE.Box3().setFromObject(inst);
@@ -13478,6 +13644,15 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       inst.position.set(-(bb2.min.x + bb2.max.x) / 2, -bb2.min.y, -(bb2.min.z + bb2.max.z) / 2);
       while (grp.children.length) grp.remove(grp.children[0]);
       grp.add(inst);
+      /* APOC-V354 (#10): a cloned GLB shares its materials with the
+         cached scene, so a tinted instance first clones each unique
+         material, then multiplies its colour — the cached scene and
+         every other instance keep their own colours. */
+      if (tint) {
+        const tc = new THREE.Color(tint), clones = new Map();
+        const tinted = mm => { if (!clones.has(mm)) { const c = mm.clone(); if (c.color) c.color.multiply(tc); clones.set(mm, c); } return clones.get(mm); };
+        inst.traverse(m => { if (m.isMesh && m.material) m.material = Array.isArray(m.material) ? m.material.map(tinted) : tinted(m.material); });
+      }
       grp.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
       grp.userData.tdModel = key;
     });
@@ -13659,12 +13834,24 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       const [px, pz] = tdW(it.x, it.y);
       let node;
       if (it.prop) { node = tdPropModel(it.prop, it.fw || it.size || 1, it.fh || it.size || 1);
-        const mk200 = tdModelKey(it);         if (mk200) tdApplyModel(node, mk200, it.fw || it.size || 1, it.fh || it.size || 1); }
-      else if (it.model3d) { node = new THREE.Group(); tdApplyModel(node, it.model3d, it.fw || it.size || 1, it.fh || it.size || 1); }       else {
+        const mk200 = tdModelKey(it);         if (mk200) tdApplyModel(node, mk200, it.fw || it.size || 1, it.fh || it.size || 1, it.tint); }
+      else if (it.model3d) { node = new THREE.Group(); tdApplyModel(node, it.model3d, it.fw || it.size || 1, it.fh || it.size || 1, it.tint); }       else {
         node = new THREE.Group();
         const tex = it.img ? tdImageTexture(it.img) : tdEmojiTexture(it.sym || "?", LIB_HEX[it.color] || "#e8a33d");
-        const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
+        const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, ...(it.tint ? { color: new THREE.Color(it.tint) } : {}) }));
         const s = (it.size || 2) * 0.8; spr.scale.set(s, s, 1); spr.position.y = s / 2 + 0.05; node.add(spr);
+      }
+      /* APOC-V354 (#10): the 3D conversion honours the stamp tint as
+         the same colour multiply the 2D filter applies. Procedural
+         prop materials are minted fresh per model, so multiplying
+         them here touches this stamp only; each multiplied material
+         also carries apocTintMul so tdPBRMaterial's texture-load
+         callback re-applies the multiply instead of resetting the
+         colour to white. GLB instances are tinted inside
+         tdApplyModel (their materials are cloned per instance). */
+      if (it.tint && it.prop) {
+        const tc354 = new THREE.Color(it.tint), seen354 = new Set();
+        node.traverse(m => { if (m.isMesh && m.material && m.material.color) { const mats = Array.isArray(m.material) ? m.material : [m.material]; for (const mm of mats) { if (mm.color && !seen354.has(mm)) { seen354.add(mm); mm.userData.apocTintMul = it.tint; mm.color.multiply(tc354); } } } });
       }
       node.position.set(px, 0, pz);
       node.rotation.y = -(it.rot || 0) * Math.PI / 180 - TD.rot * Math.PI / 2;       propsGrp.add(node);
@@ -13748,7 +13935,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     TD.counts.tokens = n;
   }
   function tdSignature(){
-    return JSON.stringify([currentMapId, tokens.map(t => [t.id, t.x, t.y, t.gm ? 1 : 0, t.img || t.sym || ""]), lightState.enabled, lightState.walls.map(w => w.open ? 1 : 0), lightState.lights.map(s => [s.x, s.y, s.dim, s.on === false ? 0 : 1]), lightState.layerHidden ? 1 : 0, (typeof lightState.layerOpacity === "number" ? lightState.layerOpacity : 1),       fogState.enabled, fogState.revealed.length, drawItems.filter(i => i.type === "stamp").map(i => [i.x, i.y, i.prop || ""]), effectiveGm(), lightPreview, gridOn]);
+    return JSON.stringify([currentMapId, tokens.map(t => [t.id, t.x, t.y, t.gm ? 1 : 0, t.img || t.sym || ""]), lightState.enabled, lightState.walls.map(w => w.open ? 1 : 0), lightState.lights.map(s => [s.x, s.y, s.dim, s.on === false ? 0 : 1]), lightState.layerHidden ? 1 : 0, (typeof lightState.layerOpacity === "number" ? lightState.layerOpacity : 1),       fogState.enabled, fogState.revealed.length, drawItems.filter(i => i.type === "stamp").map(i => [i.x, i.y, i.prop || "", i.size || 0, i.fw || 0, i.fh || 0, i.rot || 0, i.tint || ""]), effectiveGm(), lightPreview, gridOn]);
   }
   async function tdLoadGenData(){
     TD.genData = null;
@@ -14157,7 +14344,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0452";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0528";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -19335,15 +19522,15 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
       if (!url && it.prop && typeof BR.propArtURL === "function") { try { url = BR.propArtURL(it.prop, it.rot || 0).url || ""; } catch(e){} }
       if (!url) continue;
       var P = worldXY(it.x, it.y);
-      (function(url, px, pz, fw, fh, rot){
+      (function(url, px, pz, fw, fh, rot, tint){
         texFromUrl(url).then(function(tex){
           if (!tex || !grp.parent) return;
-          var m = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: ghost ? .3 : .95, depthWrite: !ghost, side: THREE.DoubleSide }));
+          var m = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: ghost ? .3 : .95, depthWrite: !ghost, side: THREE.DoubleSide, ...(tint ? { color: new THREE.Color(tint) } : {}) }));
           m.rotation.x = -Math.PI / 2; m.rotation.z = -(rot || 0) * Math.PI / 180;
           m.position.set(px, 0.03, pz);
           grp.add(m);
         });
-      })(url, P[0], P[1], it.fw || it.size || 1, it.fh || it.size || 1, it.rot);
+      })(url, P[0], P[1], it.fw || it.size || 1, it.fh || it.size || 1, it.rot, it.tint);
     }
   }
   function buildStairs(grp, items, hasAbove){
