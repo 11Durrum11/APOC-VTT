@@ -12942,7 +12942,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-04-1020";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-04-1125";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -23345,12 +23345,23 @@ select,input[type="text"],input[type="number"]{background:#0d1017;color:#eef2fb;
       sweepDrawRect();
       sweepPick();
     }, true);
+    /* APOC-V333 (v3.33, 2026-12-04): EMPTY-SWEEP GROUP RESTORE —
+       Shaun's ruling on the F-D3 flag: an ENGAGED sweep that ends
+       covering nothing restores the pre-sweep group, the same
+       restore sweepCancel performs for Esc. The live pick during
+       the drag is unchanged (the group tracks the rectangle,
+       empty included); only the finalize below decides: a release
+       whose final covered set is empty hands group0 back through
+       the very setGroup(g0) call the cancel path uses, while a
+       release covering anything keeps REPLACE exactly. Clearing
+       the group stays the chip's Clear button's job — a sweep can
+       no longer clear it by accident. */
     mapEl.addEventListener("pointerup", function(e){
       if (!sweep318 || e.pointerId !== sweep318.id || e.button !== 2) return;
-      var was = sweep318.active, seen = sweep318.cmSeen;
+      var was = sweep318.active, seen = sweep318.cmSeen, g0 = sweep318.group0;
       sweepVisualEnd();
       sweep318 = null;
-      if (was) { if (!seen) window.__apocSweepSuppressAt = Date.now(); refreshChip(); }
+      if (was) { if (!seen) window.__apocSweepSuppressAt = Date.now(); if (group.length === 0) setGroup(g0); else refreshChip(); }
     }, true);
     mapEl.addEventListener("pointercancel", function(e){ if (sweep318 && e.pointerId === sweep318.id) { if (sweep318.active) sweepCancel(); else sweep318 = null; } }, true);
     document.addEventListener("keydown", function(e){ if (e.key === "Escape" && sweep318 && sweep318.active) sweepCancel(); }, true);
