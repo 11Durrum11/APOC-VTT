@@ -5398,7 +5398,7 @@ setInterval(loadSharedEntries, 60000);
     const trayPlaceHits = currentMapId === "faerun" ? [] : places.filter(p => p.tray && (p.n.toLowerCase().includes(q) || (p.alias && p.alias.toLowerCase().includes(q))));
     const trayMarkerHits = markers.filter(mk => mk.tray && (mk.name || "").toLowerCase().includes(q));
     const hits = [
-      ...placeHits.map(p => ({ label: p.alias && p.n === "Bastion of Last Hope" ? `${p.n} (printed: ${p.alias})` : p.n, kind: p.t || "Place — this map", go: () => { if (currentMapId === "bastion-city" && p.gm) hiddenCityGo303("place", p); else focusPlace(p.x, p.y, p.n, p.t || "Place — this map", p.d || ""); } })),
+      ...placeHits.map(p => ({ label: p.alias && p.n === "Bastion of Last Hope" ? `${p.n} (printed: ${p.alias})` : p.n, kind: p.t || "Place — this map", go: () => { if (p.gm && effectiveGm()) { gmPlaceGo350(p); return; } if (currentMapId === "bastion-city" && p.gm) hiddenCityGo303("place", p); else focusPlace(p.x, p.y, p.n, p.t || "Place — this map", p.d || ""); } })),
       ...markerHits.map(mk => ({ label: mk.name, kind: "Shared marker — " + mk.kind, go: () => { if (currentMapId === "bastion-city" && mk.gm) hiddenCityGo303("marker", mk); else focusPlace(mk.x, mk.y, mk.name, "Shared marker — " + mk.kind, mk.note || "", "Tap the marker itself on the map to edit or move it."); } })),
       ...trayPlaceHits.map(p => ({ label: p.n, kind: "In the tray — tap to restore", go: async () => { resultsBox.hidden = true; await restoreEntry303({ mapId: currentMapId, mapName: currentMapId, store: "places", rec: p }); } })),
       ...trayMarkerHits.map(mk => ({ label: mk.name, kind: "In the tray — tap to restore", go: async () => { resultsBox.hidden = true; await restoreEntry303({ mapId: currentMapId, mapName: currentMapId, store: "markers", rec: mk }); } }))
@@ -5484,7 +5484,7 @@ setInterval(loadSharedEntries, 60000);
     hoverBindPlace311(ent, id);   /* APOC-V311: hover wiring rides the keyed node from creation (places carry no imgs, so they resolve to no preview) */
     PointerMachine313.bindMarker(m, {
       key: "place:" + id,
-      canDrag: () => !isProjecting() && effectiveGm(),
+      canDrag: () => { const p = livePl(); return !isProjecting() && effectiveGm() && !(p && p.locked); },   /* APOC-V350: a locked place refuses drag exactly as a locked marker does (APOC-V316 marker canDrag); its click/card still open */
       onClick: () => {
         const p = livePl();
         if (!p) return;
@@ -6105,6 +6105,61 @@ setInterval(loadSharedEntries, 60000);
   async function shelveMarker303(mk){
     const ok = await shelveEntry303({ mapId: currentMapId, mapName: currentMapId, store: "markers", rec: mk });
     setStatus(ok ? `"${mk.name || "Marker"}" is in the Pins tray — drag it back out whenever you want it on the board.` : "That pin could not be shelved — check the connection and try again.");
+  }
+  /* APOC-V350 (v3.50, 2026-12-05): GM PLACES GET THE FULL PIN CARD
+     FROM SEARCH — Shaun's ruling (2026-12-05 03:23 MST), solving the
+     caveat disclosed in the land363 build. Picking a gm:true place
+     from Find-a-place search in GM view — on ANY map, not only
+     bastion-city — opens the FULL pin card (the same card element,
+     the same Lock / Move to tray / Edit controls the marker card
+     carries), but every control operates on the place's OWN record
+     through the PLACES store: Lock flips the record's `locked`
+     field and saves through savePlaces (the places shadow-diff
+     Store flush — exactly one write to vtt_places_<map>, that field
+     only); Move to tray flags tray:true through the same places
+     save (one write) and the universal tray lists it under its home
+     map; Edit opens the place editor, whose save is the same places
+     route. `locked` is the ONE field this build adds to place
+     records (absent = unlocked, exactly as markers); the places
+     drag path honours it in createKeyedPlace308's canDrag, while
+     clicks/cards still open on a locked place. Player view is
+     untouched: a GM place picked from search there keeps the
+     land363 route (showPlaceCard303 on bastion-city, the generic
+     card elsewhere), and the APOC-V337 city filter is untouched —
+     a GM place still renders for no viewer on bastion-city. */
+  function showPlacePinCard350(p){
+    closePinRadial();
+    card.innerHTML = `<button type="button" class="btn pc-lock" id="pinLockBtn" aria-pressed="${p.locked ? "true" : "false"}" title="${p.locked ? "Position locked — tap to unlock this place" : "Lock this place's position"}">${p.locked ? "\u{1F512}" : "\u{1F513}"}</button><button type="button" class="btn pc-tray" id="pinTrayBtn" title="Take this place off the board and shelve it in the Pins tray">Move to tray</button><button type="button" class="btn pc-close" id="placeCardClose">Close</button><h4 title="Drag to move this card">${esc(p.n)}</h4><span class="pr-kind">${esc(p.t || "Place — this map")}</span>${p.d ? `<p>${esc(p.d)}</p>` : ""}${effectiveGm() ? `<div class="map-actions"><button type="button" class="btn" id="pinEditBtn">Edit place</button></div>` : ""}`;
+    card.hidden = false;
+    pcRestore();
+    $("placeCardClose").addEventListener("click", () => { card.hidden = true; });
+    $("pinLockBtn").addEventListener("click", async () => {
+      p.locked = !p.locked;
+      const ok = await savePlaces();
+      drawPlaces();
+      const lb = $("pinLockBtn");
+      if (lb) { lb.setAttribute("aria-pressed", String(!!p.locked)); lb.textContent = p.locked ? "\u{1F512}" : "\u{1F513}"; lb.title = p.locked ? "Position locked — tap to unlock this place" : "Lock this place's position"; }
+      setStatus(ok ? (p.locked ? `"${p.n}" is locked in place.` : `"${p.n}" is unlocked — it can be dragged again.`) : "That lock change didn't save — check the connection and try again.");
+      if (!ok) loadPlaces(true);
+    });
+    $("pinTrayBtn").addEventListener("click", async () => {
+      p.tray = true;
+      const ok = await savePlaces();
+      card.hidden = true;
+      drawPlaces();
+      try { draw(); } catch (e) {}
+      if (typeof renderPinsTray === "function") renderPinsTray();
+      if (typeof loadTrayAll303 === "function") loadTrayAll303(true);
+      setStatus(ok ? `"${p.n}" is in the Pins tray — drag it back out whenever you want it on the map.` : "That place could not be shelved — check the connection and try again.");
+      if (!ok) loadPlaces(true);
+    });
+    const eb = $("pinEditBtn");
+    if (eb) eb.addEventListener("click", () => { card.hidden = true; openPlaceEditor({ mode: "edit", p }); });
+  }
+  function gmPlaceGo350(p){
+    map.flyTo(toLatLng(p.x, p.y), Math.max(map.getZoom(), 0.75), { duration: 0.6 });
+    resultsBox.hidden = true;
+    showPlacePinCard350(p);
   }
   /* The player-facing place card (APOC-V303): places get their own
      card builder, mirroring the pin card's shelve affordance —
@@ -13522,7 +13577,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-0320";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-0325";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
