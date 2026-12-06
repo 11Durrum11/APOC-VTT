@@ -7422,11 +7422,24 @@ setInterval(loadSharedEntries, 60000);
     ensureLayerDefs();
     const sel = $("drawLayerSel");
     const cur = sel.value;
-    sel.innerHTML = ["shared", "gm", "fg", "map"].map(id => `<option value="${id}">${LAYER_NAMES[id]}</option>`).join("");
-    sel.value = ["shared", "gm", "fg", "map"].includes(cur) ? cur : "shared";
-    const chip = id => { const l = drawLayerDef(id); return `<span class="layer-chip">${LAYER_NAMES[id]} <button type="button" class="chip-eye" data-layer="${id}" aria-pressed="${!l.hidden}" title="Show or hide the ${LAYER_NAMES[id]} for the whole table">${l.hidden ? "hidden" : "shown"}</button></span>`; };
+    /* APOC-V362 (land379): D2 FIX — custom layers are live again. The
+       selector and chips are built from the store's layer DEFS (the
+       four fixed layers first, in their established order and with
+       their established LAYER_NAMES labels, then every user-added
+       layer under its own def name), and the Add/Rename/Delete layer
+       buttons stay VISIBLE — the dormant handlers below (add at
+       drawAddLayer, rename at layerRenameBtn, delete at layerDelBtn)
+       were always wired; this function used to hide their buttons
+       and rebuild the selector from the fixed four only, which made
+       a stored custom layer unselectable and undrawable. */
+    const FIXED362 = ["shared", "gm", "fg", "map"];
+    const esc362 = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const customs362 = drawLayers.filter(l => !FIXED362.includes(l.id));
+    sel.innerHTML = FIXED362.map(id => `<option value="${id}">${LAYER_NAMES[id]}</option>`).join("") + customs362.map(l => `<option value="${esc362(l.id)}">${esc362(l.name || l.id)}</option>`).join("");
+    sel.value = drawLayers.some(l => l.id === cur) ? cur : "shared";
+    const chip = id => { const l = drawLayerDef(id); const nm = LAYER_NAMES[id] || l.name || id; return `<span class="layer-chip">${esc362(nm)} <button type="button" class="chip-eye" data-layer="${esc362(id)}" aria-pressed="${!l.hidden}" title="Show or hide the ${esc362(nm)} for the whole table">${l.hidden ? "hidden" : "shown"}</button></span>`; };
     const lightChip = () => { const lh = !!((window.__apocLightLayer && window.__apocLightLayer.hidden())); return `<span class="layer-chip">${LAYER_NAMES.light} <button type="button" class="chip-eye" data-layer="light" aria-pressed="${!lh}" title="Show or hide the Light layer for the whole table">${lh ? "hidden" : "shown"}</button></span>`; };
-    $("drawLayerChips").innerHTML = chip("map") + chip("gm") + chip("shared") + chip("fg") + lightChip();     $("drawLayerChips").querySelectorAll(".chip-eye").forEach(b => b.addEventListener("click", async () => {
+    $("drawLayerChips").innerHTML = chip("map") + chip("gm") + chip("shared") + chip("fg") + customs362.map(l => chip(l.id)).join("") + lightChip();     $("drawLayerChips").querySelectorAll(".chip-eye").forEach(b => b.addEventListener("click", async () => {
       if (b.dataset.layer === "light") {         const br = window.__apocLightLayer; if (!br) return;
         const okL = await br.toggle();
         buildLayerUi();
@@ -7441,9 +7454,12 @@ setInterval(loadSharedEntries, 60000);
       if (!ok) loadDraw(true);
     }));
         const addB = $("drawAddLayer"), renB = $("layerRenameBtn"), delB = $("layerDelBtn");
-    if (addB) addB.hidden = true;
-    if (renB) renB.hidden = true;
-    if (delB) delB.hidden = true;
+    /* APOC-V362: the layer-management buttons stay visible — their
+       handlers (add / rename / delete) are wired below and were only
+       ever unreachable because this block hid the buttons. */
+    if (addB) addB.hidden = false;
+    if (renB) renB.hidden = false;
+    if (delB) delB.hidden = false;
   }
 
     function applyGmUi(){
@@ -14759,7 +14775,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1957";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1937";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
