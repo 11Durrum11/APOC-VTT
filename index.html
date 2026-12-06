@@ -12165,7 +12165,17 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
        line's click (same tap) cannot also toggle a door; an unarmed
        press clears any stale mark so its own click stays a live route. */
     if (armedMode) suppressDoorHit360(null); else doorHitSuppress360 = { id: null, until: 0 };
-    if (armedMode === "wall" || armedMode === "door" || armedMode === "window") { lightSegStart = lightSegStart || p; return; }
+    /* land381 (v3.64): a fresh press ALWAYS starts the segment at the
+       press point. The old `lightSegStart || p` kept the previous
+       segment's end as the start whenever a chain point was live —
+       so a door dragged on a wall landed from the wall's end to the
+       release point instead of the dragged span, and a door TAP with
+       a draw tool armed took the mouseup DRAW branch (spurious
+       segment + save) instead of the toggle branch, because the
+       "drag" was measured from the stale chain point. Chaining still
+       works: start the next drag where the last segment ended and
+       the press point IS that end. */
+    if (armedMode === "wall" || armedMode === "door" || armedMode === "window") { lightSegStart = p; return; }
     if (armedMode === "wall-erase") {
       const w = nearestSeg(p, null);
       if (w) {
@@ -14824,7 +14834,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1951";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1927";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
