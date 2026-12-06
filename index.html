@@ -4841,7 +4841,38 @@ setInterval(loadSharedEntries, 60000);
       return false;
     });
   }
-  function closeEditor(){ form.hidden = true; editing = null; if (tempPin) { layer.removeLayer(tempPin); tempPin = null; } }
+  /* APOC-V360 (pass 5, X2): the pin editor's open-time form snapshot.
+     pinFormSnap360 reads the form in the submit handler's own
+     normalisation (name/note trimmed, imgs split per line), so a field
+     the user never touched compares EQUAL at save time and is left out
+     of the patch entirely. */
+  let pinEditSnap360 = null;
+  function pinFormSnap360(){
+    return {
+      name: $("markerName").value.trim(),
+      kind: $("markerKind").value,
+      note: $("markerNote").value.trim(),
+      imgs: $("markerImgs").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    };
+  }
+  function closeEditor(){ form.hidden = true; editing = null; pinEditSnap360 = null; if (tempPin) { layer.removeLayer(tempPin); tempPin = null; } }
+  function pinConverge360(id, saved, base){
+    const check = async () => {
+      try {
+        const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", markersKey()).maybeSingle();
+        if (error || !data || !data.value || !Array.isArray(data.value.markers)) return;
+        const rec = data.value.markers.find(m => m && m.id === id);
+        if (!rec) return;
+        const erased = Object.keys(saved).filter(k => !markersCanonEq(rec[k], saved[k]) && markersCanonEq(rec[k], base[k]));
+        if (!erased.length) return;
+        const ghost = { id };
+        for (const k of erased) ghost[k] = storeClone323(saved[k]);
+        pinPatch(ghost, erased);
+        await saveMarkers();
+      } catch (e) {}
+    };
+    setTimeout(check, 600); setTimeout(check, 2000);
+  }
   function openEditor(state){
     closeEditor();
     closePinRadial();
@@ -4852,6 +4883,7 @@ setInterval(loadSharedEntries, 60000);
     $("markerKind").value = isEdit && KINDS.includes(state.mk.kind) ? state.mk.kind : "place";
     $("markerNote").value = isEdit ? (state.mk.note || "") : "";
     $("markerImgs").value = isEdit && Array.isArray(state.mk.imgs) ? state.mk.imgs.join("\n") : "";
+    pinEditSnap360 = isEdit ? pinFormSnap360() : null;   /* APOC-V360: open-time snapshot for the changed-fields save */
     if (!isEdit) tempPin = L.marker(toLatLng(state.x, state.y), { icon: iconFor("place", "New marker", true) }).addTo(layer);
     form.hidden = false;
       }
@@ -4970,10 +5002,34 @@ setInterval(loadSharedEntries, 60000);
       const ok = await saveMarkers();
       if (!ok) { pinForget(fresh.id); markers.pop(); setStatus("That marker didn't save — check the connection and try again."); return; }
     } else {
-      Object.assign(editing.mk, { name: title, kind, note, imgs, gm: gmOnly });
-      pinPatch(editing.mk, ["name", "kind", "note", "imgs", "gm"]);
+      /* APOC-V360 (pass 5, X2): patch ONLY the fields this editor's
+         user actually changed (current form values vs the open-time
+         snapshot), resolved BY ID against the CURRENT markers[] at
+         save time — the land356/land372 by-id discipline. The old
+         submit patched all five fields from the open-time snapshot
+         object, so a stale second editor silently rewrote every field
+         it never touched (X2-1 rename lost, X2-4 image wiped, X2-3
+         whole-set last-save-wins). gm is not an editor field — the
+         editor never changes it, so it is never carried. Same-field
+         concurrent edits stay plain last-write-wins. If the pin is
+         gone at save time, no write and the status says so. */
+      const liveMk360 = markers.find(m => m.id === editing.mk.id) || null;
+      if (!liveMk360) { setStatus(`"${title}" was deleted on another screen — that save didn't go through.`); return; }
+      const cur360 = { name: title, kind, note, imgs };
+      const snap360 = pinEditSnap360 || { name: "", kind: "", note: "", imgs: [] };
+      const changed360 = [];
+      for (const k of ["name", "kind", "note"]) if (cur360[k] !== snap360[k]) changed360.push(k);
+      if (JSON.stringify(cur360.imgs) !== JSON.stringify(snap360.imgs)) changed360.push("imgs");
+      for (const k of changed360) liveMk360[k] = cur360[k];
+      if (changed360.length) pinPatch(liveMk360, changed360);
+      const savedId360 = editing.mk.id;
       const ok = await saveMarkers();
       if (!ok) { setStatus("That change didn't save — check the connection and try again."); loadMarkers(true); return; }
+      if (changed360.length) {
+        const saved360 = {}, base360 = {};
+        for (const k of changed360) { saved360[k] = storeClone323(cur360[k]); base360[k] = storeClone323(snap360[k]); }
+        pinConverge360(savedId360, saved360, base360);
+      }
     }
     closeEditor(); draw(); setStatus(`"${title}" saved — the whole table sees it.`);
   });
@@ -5683,7 +5739,25 @@ setInterval(loadSharedEntries, 60000);
     else searchInput.placeholder = places.length ? "Find a place on this map" : "No places on this map yet";
   }
   setInterval(refreshPlaceUI, 1000);
-  function closePlaceEditor(){ placeForm.hidden = true; editingPlace = null; if (tempPlacePin) { placesLayer.removeLayer(tempPlacePin); tempPlacePin = null; } }
+  let placeEditSnap360 = null;   /* APOC-V360: the place editor's open-time form snapshot (see the submit handler) */
+  function placeConverge360(id, saved, base){
+    const check = async () => {
+      try {
+        const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", placesKey()).maybeSingle();
+        if (error || !data || !data.value || !Array.isArray(data.value.places)) return;
+        const rec = data.value.places.find(x => x && x.id === id);
+        if (!rec) return;
+        const erased = Object.keys(saved).filter(k => !markersCanonEq(rec[k], saved[k]) && markersCanonEq(rec[k], base[k]));
+        if (!erased.length) return;
+        const live = places.find(x => x.id === id);
+        if (!live) return;
+        for (const k of erased) live[k] = storeClone323(saved[k]);
+        await savePlaces();
+      } catch (e) {}
+    };
+    setTimeout(check, 600); setTimeout(check, 2000);
+  }
+  function closePlaceEditor(){ placeForm.hidden = true; editingPlace = null; placeEditSnap360 = null; if (tempPlacePin) { placesLayer.removeLayer(tempPlacePin); tempPlacePin = null; } }
   function openPlaceEditor(state){
     closePlaceEditor();
     editingPlace = state;
@@ -5692,6 +5766,7 @@ setInterval(loadSharedEntries, 60000);
     $("placeTrayBtn").hidden = !isEdit; /* APOC-V303: the GM route to shelving a place — the editor's Move to tray (wired in the APOC-V303 block) */
     $("placeName").value = isEdit ? (state.p.n || "") : "";
     $("placeNote").value = isEdit ? (state.p.d || "") : "";
+    placeEditSnap360 = isEdit ? { n: $("placeName").value.trim(), d: $("placeNote").value.trim() } : null;   /* APOC-V360: open-time snapshot for the changed-fields save */
     if (!isEdit) tempPlacePin = L.marker(toLatLng(state.x, state.y), { icon: iconFor("place", "New place", true) }).addTo(placesLayer);
     placeForm.hidden = false;
   }
@@ -5738,8 +5813,24 @@ setInterval(loadSharedEntries, 60000);
       const ok = await savePlaces();
       if (!ok) { places.pop(); setStatus("That place didn't save — check the connection and try again."); return; }
     } else {
-      Object.assign(editingPlace.p, { n: name, d: note });
+      /* APOC-V360 (pass 5, X2): resolve the edited place BY ID
+         against the CURRENT places[] at save time and assign only
+         the fields this editor's user actually changed (form values
+         vs the open-time snapshot) onto the LIVE record. The old
+         submit assigned onto editingPlace.p — after a poll ingest
+         replaced places[], that is a dead object: the shadow diff
+         came up empty, savePlaces returned true on 0 writes, and the
+         edit evaporated under a success message (PL2, the D-P4-1
+         stale-reference pattern). If the place is gone at save time,
+         no write and the status says so. */
+      const livePl360 = places.find(x => x.id === editingPlace.p.id) || null;
+      if (!livePl360) { setStatus(`"${name}" was deleted on another screen — that save didn't go through.`); return; }
+      const snapPl360 = placeEditSnap360 || { n: null, d: null };
+      const changedPl360 = {};
+      if (name !== snapPl360.n) { livePl360.n = name; changedPl360.n = name; }
+      if (note !== snapPl360.d) { livePl360.d = note; changedPl360.d = note; }
       const ok = await savePlaces();
+      if (ok && Object.keys(changedPl360).length) placeConverge360(livePl360.id, storeClone323(changedPl360), storeClone323(snapPl360));
       if (!ok) { setStatus("That change didn't save — try again."); loadPlaces(true); return; }
     }
     closePlaceEditor(); drawPlaces(); refreshPlaceUI(); setStatus(`"${name}" saved — the whole table sees it.`);
@@ -6568,6 +6659,27 @@ setInterval(loadSharedEntries, 60000);
     drawTokens();
     tokenStatusEl.textContent = tokens.length ? `${tokens.length} token${tokens.length === 1 ? "" : "s"} on the table.` : "No tokens yet — Add token drops one at the center of the view.";
   }
+  /* APOC-V360: convergence guard for editor saves — see
+     pinConverge360. Re-lands only this save's changed fields, and
+     only when the fresh record again holds the open-time value for
+     a field (the stale-base erasure signature). */
+  function tokConverge360(id, saved, base){
+    const check = async () => {
+      try {
+        const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", tokensKey()).maybeSingle();
+        if (error || !data || !data.value || !Array.isArray(data.value.tokens)) return;
+        const rec = data.value.tokens.find(t => t && t.id === id);
+        if (!rec) return;
+        const erased = Object.keys(saved).filter(k => !markersCanonEq(rec[k], saved[k]) && markersCanonEq(rec[k], base[k]));
+        if (!erased.length) return;
+        const live = tokens.find(t => t.id === id);
+        if (!live) return;
+        for (const k of erased) live[k] = storeClone323(saved[k]);
+        await saveTokens();
+      } catch (e) {}
+    };
+    setTimeout(check, 600); setTimeout(check, 2000);
+  }
   async function saveTokens(){
     const changes = storeRecordDiff323(tokShadow, tokens);
     let ok = true;
@@ -6681,6 +6793,30 @@ setInterval(loadSharedEntries, 60000);
     }
     editingToken = null;
   }
+  /* APOC-V360 (pass 5, X2): readTokenForm360 reads the token form in
+     the submit handler's own normalisation, so the open-time snapshot
+     (captured in openTokenEditor, in edit mode) and the save-time form
+     values compare field-for-field: a field the user never touched
+     compares EQUAL and is left out of the save's assignment. */
+  let tokenEditSnap360 = null;
+  function readTokenForm360(){
+    return {
+      name: $("tokenName").value.trim(),
+      size: parseFloat($("tokenSize").value) || 1,
+      color: $("tokenColor").value,
+      hp: $("tokenHp").value === "" ? null : parseInt($("tokenHp").value, 10),
+      maxHp: $("tokenMaxHp").value === "" ? null : parseInt($("tokenMaxHp").value, 10),
+      img: $("tokenImg").value.trim(),
+      sym: $("tokenSym").value.trim().slice(0, 4),
+      status: [...draftStatus],
+      entryId: $("tokenLink").value,
+      gm: $("tokenGm").checked,
+      light: parseFloat($("tokenLight").value) || 0,
+      lightColor: $("tokenLightColor") ? $("tokenLightColor").value : "",
+      flip: $("tokenFlip").checked,
+      lock: $("tokenLock").checked
+    };
+  }
   function openTokenEditor(state){
     if (editingToken) closeTokenEditor();
     editingToken = state;
@@ -6702,6 +6838,7 @@ setInterval(loadSharedEntries, 60000);
     draftStatus = [...(tk.status || [])];
     renderStatusChips();
     fillLinkOptions(tk.entryId || "");
+    tokenEditSnap360 = state.mode === "edit" ? readTokenForm360() : null;   /* APOC-V360: open-time snapshot for the changed-fields save */
     tokenForm.hidden = false;
     tokenForm.scrollIntoView({ behavior: "smooth", block: "center" });
   }
@@ -6790,24 +6927,32 @@ setInterval(loadSharedEntries, 60000);
         return;
       }
     }
-    Object.assign(saveTk355, {
-      name,
-      size: parseFloat($("tokenSize").value) || 1,
-      color: $("tokenColor").value,
-      hp: $("tokenHp").value === "" ? null : parseInt($("tokenHp").value, 10),
-      maxHp: $("tokenMaxHp").value === "" ? null : parseInt($("tokenMaxHp").value, 10),
-      img: $("tokenImg").value.trim(),
-      sym: $("tokenSym").value.trim().slice(0, 4),
-      status: [...draftStatus],
-      entryId: $("tokenLink").value,
-      gm: $("tokenGm").checked,
-      light: parseFloat($("tokenLight").value) || 0,
-      lightColor: $("tokenLightColor") ? $("tokenLightColor").value : "",
-      flip: $("tokenFlip").checked,
-      lock: $("tokenLock").checked
-    });
+    /* APOC-V360 (pass 5, X2): assign ONLY the fields this editor's
+       user actually changed (save-time form values vs the open-time
+       snapshot) onto the live by-id record above. The land372 fix
+       resolved the record by id, but the assignment still carried
+       every form field at its open-time value: once this page's poll
+       ingested another screen's rename, the form's stale name
+       differed from this page's shadow and the HP save silently
+       reverted the rename (TK2). Untouched fields are no longer
+       assigned, so the shadow diff cannot emit them. New-token saves
+       (and any save with no snapshot) keep the full assignment. */
+    const formTk360 = readTokenForm360();
+    let patchTk360arm = null;
+    if (editingToken.mode === "edit" && tokenEditSnap360) {
+      const patchTk360 = {};
+      for (const k of Object.keys(formTk360)) {
+        if (k === "status") { if (JSON.stringify(formTk360.status) !== JSON.stringify(tokenEditSnap360.status)) patchTk360.status = formTk360.status; }
+        else if (formTk360[k] !== tokenEditSnap360[k]) patchTk360[k] = formTk360[k];
+      }
+      Object.assign(saveTk355, patchTk360);
+      patchTk360arm = patchTk360;
+    } else {
+      Object.assign(saveTk355, formTk360);
+    }
     const ok = await saveTokens();
     if (!ok) { tokenStatusEl.textContent = "That token didn't save — check the connection and try again."; return; }
+    if (patchTk360arm && Object.keys(patchTk360arm).length) tokConverge360(saveTk355.id, storeClone323(patchTk360arm), storeClone323(tokenEditSnap360));
     editingToken = null;
     tokenForm.hidden = true;
     drawTokens();
@@ -14503,7 +14648,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1058";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-2006";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
