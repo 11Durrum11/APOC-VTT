@@ -8937,7 +8937,7 @@ setInterval(loadSharedEntries, 60000);
     loadMarkers(true);
     try { wordsOnSwitch304(id); } catch(e) {}   /* APOC-V304: word objects exist only on Faerûn */
     loadPlaces(true);
-    if (typeof loadTrayAll303 === "function") loadTrayAll303(true); /* APOC-V303: the universal tray follows the map switch */
+    if (typeof loadTrayAll303 === "function") { if (window.__genTail372) setTimeout(() => { try { loadTrayAll303(true); } catch (e) {} }, 1200); else loadTrayAll303(true); } /* APOC-V303: the universal tray follows the map switch. APOC-V372: a generation switch defers the tray scan ~1.2 s so it stops competing with the new floor's first paint; the scan is self-guarded and still runs. */
     loadTokens(true);
     loadVttSettings(true);
     fogState = { enabled: false, revealed: [] };
@@ -13293,6 +13293,121 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
      and it posts the finished PNG blob back. Any failure (no Worker /
      OffscreenCanvas, worker error, timeout) rejects and runGeneration
      falls back to the in-page paint exactly as before. */
+  /* APOC-V372 (land389): streaming PNG sink for the worker paint.
+     land384's banded encode still ended in ONE full-canvas
+     convertToBlob (2880x2160) inside the worker, and that single
+     flush starved the table's frame production for seconds under
+     software raster (probe526 A2: rAF gap 11-13 s at load, 1,783 ms
+     on a quiet box with heartbeat max only 404 ms — the main thread
+     was never the bottleneck; the shared raster pipeline was).
+     These helpers build the PNG incrementally instead: each painted
+     band's pixels are read back once (getImageData on a band-height
+     canvas), filtered row by row, and fed to a CompressionStream
+     ('deflate' = the zlib stream PNG's IDAT carries), so no canvas
+     larger than one band is ever encoded and the final file is
+     assembled from bounded chunks. Decoded pixels are exactly the
+     banded paint's pixels (PNG is lossless; the row hash + a
+     decoded-pixel hash in probe532 prove identity). The helpers are
+     serialised into the worker with Function.prototype.toString
+     like paintFloor — no second copy to drift — and reference only
+     worker-safe globals (CompressionStream, Blob, Uint8Array,
+     DataView) plus the worker's own __apocCrcT slot. If
+     CompressionStream is unavailable the worker falls back to
+     land384's assembly path unchanged. */
+  function apocCrc32(buf){
+    if (!__apocCrcT) { __apocCrcT = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); __apocCrcT[n] = c >>> 0; } }
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < buf.length; i++) c = __apocCrcT[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function apocPngChunk(type, data){
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer, out.byteOffset, out.byteLength);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    dv.setUint32(8 + data.length, apocCrc32(out.subarray(4, 8 + data.length)));
+    return out;
+  }
+  function apocConcat(parts, total){
+    const out = new Uint8Array(total); let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  function apocPngStart(w, h){
+    if (typeof CompressionStream === "undefined") throw new Error("png stream unavailable");
+    const cs = new CompressionStream("deflate");
+    const sink = { w, h, writer: cs.writable.getWriter(), reader: cs.readable.getReader(), parts: [], pumpErr: null,
+      rowBytes: w * 4, prev: new Uint8Array(w * 4), best: new Uint8Array(w * 4), cand: new Uint8Array(w * 4), carry: new Uint8Array(0) };
+    sink.pump = (async () => { try { for (;;) { const r = await sink.reader.read(); if (r.done) break; sink.parts.push(r.value); } } catch (e) { sink.pumpErr = e; } })();
+    const ihdr = new Uint8Array(13); const dv = new DataView(ihdr.buffer);
+    dv.setUint32(0, w); dv.setUint32(4, h); ihdr[8] = 8; ihdr[9] = 6;
+    sink.head = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), apocPngChunk("IHDR", ihdr)];
+    return sink;
+  }
+  function apocFilterRow(sink, row){
+    const rb = sink.rowBytes, prev = sink.prev, best = sink.best;
+    /* Sampled candidate choice (APOC-V372): score None/Up/Paeth on
+       every 251st byte, then apply only the winner to the full row
+       (Paeth degenerates to Sub on the first row, where Up has no
+       signal). A row's filter choice never changes its decoded
+       pixels — sampling only steers compression, and it cuts the
+       filter pass from ~4 row-passes to ~1. */
+    let bestType = 2, bestScore = Infinity;
+    for (let t = 0; t <= 4; t++) {
+      if (t === 1 || t === 3) continue;
+      let score = 0;
+      for (let i = 0; i < rb; i += 251) {
+        const x = row[i], a = i >= 4 ? row[i - 4] : 0, b = prev[i], cc = i >= 4 ? prev[i - 4] : 0;
+        let v;
+        if (t === 0) v = x;
+        else if (t === 2) v = x - b;
+        else { const p = a + b - cc, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - cc); v = x - (pa <= pb && pa <= pc ? a : (pb <= pc ? b : cc)); }
+        v &= 0xFF; score += v < 128 ? v : 256 - v;
+      }
+      if (score < bestScore) { bestScore = score; bestType = t; }
+    }
+    const t = bestType;
+    if (t === 0) { best.set(row); return 0; }
+    for (let i = 0; i < rb; i++) {
+      const x = row[i], a = i >= 4 ? row[i - 4] : 0, b = prev[i], cc = i >= 4 ? prev[i - 4] : 0;
+      if (t === 2) best[i] = (x - b) & 0xFF;
+      else { const p = a + b - cc, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - cc); best[i] = (x - (pa <= pb && pa <= pc ? a : (pb <= pc ? b : cc))) & 0xFF; }
+    }
+    return t;
+  }
+  async function apocPngWriteBand(sink, cv){
+    const g = cv.getContext("2d");
+    const img = g.getImageData(0, 0, cv.width, cv.height);
+    const data = img.data, rb = sink.rowBytes;
+    const lines = [];
+    let bytes = 0;
+    for (let y = 0; y < cv.height; y++) {
+      const row = data.subarray(y * rb, (y + 1) * rb);
+      const type = apocFilterRow(sink, row);
+      const line = new Uint8Array(rb + 1);
+      line[0] = type; line.set(sink.best, 1);
+      lines.push(line); bytes += line.length;
+      sink.prev.set(row);
+      if (lines.length >= 16) { await sink.writer.write(apocConcat(lines, bytes)); lines.length = 0; bytes = 0; await new Promise(r => setTimeout(r, 0)); }
+    }
+    if (lines.length) await sink.writer.write(apocConcat(lines, bytes));
+  }
+  async function apocPngFinish(sink){
+    await sink.writer.close();
+    await sink.pump;
+    if (sink.pumpErr) throw sink.pumpErr;
+    const out = sink.head.slice();
+    let carry = sink.carry;
+    for (const part of sink.parts) {
+      const merged = new Uint8Array(carry.length + part.length);
+      merged.set(carry, 0); merged.set(part, carry.length); carry = merged;
+      while (carry.length >= 65536) { out.push(apocPngChunk("IDAT", carry.subarray(0, 65536))); carry = carry.subarray(65536); }
+    }
+    if (carry.length) out.push(apocPngChunk("IDAT", carry));
+    out.push(apocPngChunk("IEND", new Uint8Array(0)));
+    return new Blob(out, { type: "image/png" });
+  }
   function paintBlobViaWorker(L, typeKey, themeKey, cols, rows, seed, extra){
     return new Promise((resolve, reject) => {
       let url = null, wk = null, timer = null;
@@ -13319,22 +13434,59 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
           "const genYield = " + genYield.toString() + ";",
           "const genSlicer = " + genSlicer.toString() + ";",
           "const paintFloor = " + paintFloor.toString() + ";",
+          "var __apocCrcT = null;",
+          "const apocCrc32 = " + apocCrc32.toString() + ";",
+          "const apocPngChunk = " + apocPngChunk.toString() + ";",
+          "const apocConcat = " + apocConcat.toString() + ";",
+          "const apocPngStart = " + apocPngStart.toString() + ";",
+          "const apocFilterRow = " + apocFilterRow.toString() + ";",
+          "const apocPngWriteBand = " + apocPngWriteBand.toString() + ";",
+          "const apocPngFinish = " + apocPngFinish.toString() + ";",
           "self.onmessage = async function(e){",
           "  const d = e.data;",
           "  try {",
           "    const L = d.L; L.clearing = d.clearingArr ? new Set(d.clearingArr) : null;",
-          "    const cv = await paintFloor(L, d.typeKey, d.themeKey, d.cols, d.rows, d.seed, { lights: d.lights, decor: d.decor, onProgress: function(f){ self.postMessage({ t: 'p', f: f }); } });",
-          "    const blob = await cv.convertToBlob({ type: 'image/png' });",
+          "    const fullH = d.rows * GEN_PX, bandH = GEN_PX, bands = Math.max(1, Math.ceil(fullH / bandH));",
+          "    let sink = null;",
+          "    try { sink = apocPngStart(d.cols * GEN_PX, fullH); } catch (e) { sink = null; }",
+          "    const bandBlobs = sink ? null : [];",
+          "    for (let bi = 0; bi < bands; bi++) {",
+          "      const by = bi * bandH, bh = Math.min(bandH, fullH - by);",
+          "      const cv = await paintFloor(L, d.typeKey, d.themeKey, d.cols, d.rows, d.seed, { lights: d.lights, decor: d.decor, band: { y: by, h: bh, fullH: fullH }, onProgress: function(f){ self.postMessage({ t: 'p', f: (bi + f) / bands * 0.94 }); } });",
+          "      if (sink) { await apocPngWriteBand(sink, cv); }",
+          "      else { bandBlobs.push(await cv.convertToBlob({ type: 'image/png' })); }",
+          "      self.postMessage({ t: 'p', f: (bi + 1) / bands * 0.94 });",
+          "      await new Promise(r => setTimeout(r, 0));",
+          "    }",
+          "    let blob;",
+          "    if (sink) {",
+          "      self.postMessage({ t: 'p', f: 0.97 });",
+          "      blob = await apocPngFinish(sink);",
+          "    }",
+          "    else if (bands === 1) { blob = bandBlobs[0]; }",
+          "    else {",
+          "      self.postMessage({ t: 'p', f: 0.96 });",
+          "      const full = new OffscreenCanvas(d.cols * GEN_PX, fullH);",
+          "      const fg = full.getContext('2d');",
+          "      for (let bi = 0; bi < bands; bi++) { const bmp = await createImageBitmap(bandBlobs[bi]); fg.drawImage(bmp, 0, bi * bandH); if (bmp.close) bmp.close(); }",
+          "      blob = await full.convertToBlob({ type: 'image/png' });",
+          "    }",
           "    self.postMessage({ t: 'done', blob: blob });",
           "  } catch (err) { self.postMessage({ t: 'err', msg: String(err && err.message || err) }); }",
           "};"
         ].join("\n");
         url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
         wk = new Worker(url);
-        timer = setTimeout(() => { cleanup(); reject(new Error("worker paint timed out")); }, 180000);
+        /* APOC-V367: the timeout is a WATCHDOG, re-armed on every worker
+           message — a slow-but-progressing banded paint is never killed
+           mid-run and dumped into the main-thread fallback; only a
+           worker that goes silent for the full window fails over. */
+        const armTimer = () => { if (timer) clearTimeout(timer); timer = setTimeout(() => { cleanup(); reject(new Error("worker paint timed out")); }, 180000); };
+        armTimer();
         wk.onmessage = e => {
+          armTimer();
           const m = e.data || {};
-          if (m.t === "p") { if (extra.onProgress) extra.onProgress(Math.min(m.f, 1) * 0.95); }
+          if (m.t === "p") { if (extra.onProgress) extra.onProgress(Math.min(m.f, 1)); }
           else if (m.t === "done") { cleanup(); resolve(m.blob); }
           else if (m.t === "err") { cleanup(); reject(new Error(m.msg || "worker paint failed")); }
         };
@@ -13700,18 +13852,29 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     const slice = genSlicer();
     const P = GEN_PX;
     const cv = document.createElement("canvas");
-    cv.width = cols * P; cv.height = rows * P;
+    cv.width = cols * P; cv.height = extra.band ? extra.band.h : rows * P;
     const g = cv.getContext("2d");
-        g.fillStyle = th.void; g.fillRect(0, 0, cv.width, cv.height);
+    /* APOC-V367 (land384): banded worker paint. When extra.band is set
+       the canvas is ONE horizontal band of the full floor: all drawing
+       runs in full-floor coordinates (translated by -band.y) and every
+       size-dependent read uses FH (the full height), so the band's
+       pixels are exactly the full canvas's pixels for those rows —
+       the same ops, the same seeded RNG stream, replayed per band.
+       Without extra.band, FH/BY/BH equal the pre-V367 values and the
+       paint is byte-for-byte the old code path. */
+    const FH = extra.band ? extra.band.fullH : cv.height;
+    const BY = extra.band ? extra.band.y : 0, BH = extra.band ? extra.band.h : cv.height;
+    if (extra.band) g.translate(0, -extra.band.y);
+        g.fillStyle = th.void; g.fillRect(0, BY, cv.width, BH);
     for (let i = 0; i < cols * rows / 3; i++) {
       { const yv = slice(); if (yv) await yv; }
       g.fillStyle = `rgba(255,255,255,${0.012 + rng() * 0.02})`;
-      g.beginPath(); g.arc(rng() * cv.width, rng() * cv.height, 14 + rng() * 42, 0, 7); g.fill();
+      g.beginPath(); g.arc(rng() * cv.width, rng() * FH, 14 + rng() * 42, 0, 7); g.fill();
     }
     for (let i = 0; i < cols * rows * 5; i++) {
       { const yv = slice(); if (yv) await yv; }
       g.fillStyle = `rgba(255,255,255,${0.02 + rng() * 0.03})`;
-      g.fillRect(rng() * cv.width, rng() * cv.height, 2.4, 2.4);
+      g.fillRect(rng() * cv.width, rng() * FH, 2.4, 2.4);
     }
         for (let y = 0; y < rows; y++) { for (let x = 0; x < cols; x++) {
       if (!L.grid[y][x]) continue;
@@ -13743,7 +13906,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     }
         for (const lt of (extra.lights || [])) {
       { const yv = slice(); if (yv) await yv; }
-      const cx = lt.x / 100 * cv.width, cy = lt.y / 100 * cv.height;
+      const cx = lt.x / 100 * cv.width, cy = lt.y / 100 * FH;
       const rad = Math.max(1.2, (lt.dim || 10) / 5) * P * .8;
       const grad = g.createRadialGradient(cx, cy, rad * .08, cx, cy, rad);
       const col = lt.color || "#ffb45e";
@@ -13793,10 +13956,10 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       g.fillStyle = "#c9a227"; g.beginPath(); g.arc(ax + (ex - ax) * .86, ay + (ey - ay) * .86, 3.4, 0, 7); g.fill();
     }
         if (extra.onProgress) extra.onProgress(1);
-        g.fillStyle = th.tint; g.fillRect(0, 0, cv.width, cv.height);
-    const vg = g.createRadialGradient(cv.width / 2, cv.height / 2, Math.min(cv.width, cv.height) * .42, cv.width / 2, cv.height / 2, Math.max(cv.width, cv.height) * .78);
+        g.fillStyle = th.tint; g.fillRect(0, BY, cv.width, BH);
+    const vg = g.createRadialGradient(cv.width / 2, FH / 2, Math.min(cv.width, FH) * .42, cv.width / 2, FH / 2, Math.max(cv.width, FH) * .78);
     vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.2)");
-    g.fillStyle = vg; g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = vg; g.fillRect(0, BY, cv.width, BH);
     return cv;
   }
 
@@ -13835,6 +13998,15 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
     const id = opts.id || ("gen-" + Date.now().toString(36));
     const name = opts.name || `${(GEN_TYPES[typeKey] || {}).label || "Generated"} — ${(GEN_THEMES[themeKey] || {}).label || ""} ${cols}×${rows}`;
     const path = `vtt-maps/${id}.png`;
+    /* APOC-V372: the floor's bytes are already in hand. Warm their
+       decode now — it overlaps the write chain below — and let the
+       switch display this session's own copy (the local-only
+       branch's object-URL mechanism) instead of fetching the public
+       URL straight back down and decoding it cold inside the settle
+       window. The registry row and the stored path are untouched:
+       reloads and other devices still get the public URL. */
+    let sessionImg372 = null;
+    try { sessionImg372 = URL.createObjectURL(blob); createImageBitmap(blob).then(bm => { if (bm.close) bm.close(); }).catch(() => {}); } catch (e) { sessionImg372 = null; }
     let shared = false;
     try { const up = await db.storage.from(DROP_BUCKET).upload(path, blob, { contentType: "image/png", upsert: !!opts.id }); shared = !up.error; } catch (e) { shared = false; }
     const stampItems = props.filter(p => !p.floorDecor).map(p => {
@@ -13852,16 +14024,37 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
        putRow (same values, same keys, through the queue). The
        vtt_gen row itself is out of the Store's scope and keeps
        upsertKey. */
-    await Store.putRow("vtt_light" + suffix, { enabled: true, walls, lights });
-    await Store.putRow("vtt_draw" + suffix, { items: stampItems, layers: DEFAULT_DRAW_LAYERS.map(l => ({ ...l })) });
-    await Store.putRow("vtt_settings" + suffix, { feetPerSquare: 5, unit: "ft", gridType: "square", gridOn: false, rotation: 0 });     await upsertKey(genKey(id), genData);
+    /* APOC-V372: the four writes are independent (three Store keys
+       on three queues + the direct gen upsert) — they land in
+       parallel instead of four serial round-trips. Same keys, same
+       values, same verbs; the registry write below still follows
+       all four. */
+    await Promise.all([
+      Store.putRow("vtt_light" + suffix, { enabled: true, walls, lights }),
+      Store.putRow("vtt_draw" + suffix, { items: stampItems, layers: DEFAULT_DRAW_LAYERS.map(l => ({ ...l })) }),
+      Store.putRow("vtt_settings" + suffix, { feetPerSquare: 5, unit: "ft", gridType: "square", gridOn: false, rotation: 0 }),
+      upsertKey(genKey(id), genData)
+    ]);
+    /* APOC-V372: pre-warm the prop-art cache in yielded slices, so
+       the post-switch stamp render hits it instead of painting +
+       PNG-encoding every distinct prop inside one task. The cache
+       contents are identical — just earlier. */
+    try {
+      if (typeof propArtURL === "function") {
+        const seen372 = new Set(); let n372 = 0;
+        for (const it of stampItems) { const k372 = it.prop + ":" + (it.rot || 0); if (seen372.has(k372)) continue; seen372.add(k372);
+          try { propArtURL(it.prop, it.rot || 0); } catch (e) {}
+          if (++n372 % 4 === 0) await genYield();
+        }
+      }
+    } catch (e) {}
     let regOk = true;
     if (!opts.id) {
       const rec = { id, name, w, h, path, cell: GEN_PX, folder: "gen", gen: true };
       if (shared) {
         dropMaps = [...dropMaps.filter(m => m.id !== id), rec];
         regOk = await saveDropRegistry();
-        registerDropMap(rec);
+        registerDropMap(rec, sessionImg372 || undefined);
       } else {
         await idbPut({ id, name, w, h, blob });
         localOnlyIds.add(id);
@@ -13873,16 +14066,26 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
       else if (shared) {         const rec2 = { id, name, w, h, path, cell: GEN_PX, folder: "gen", gen: true };
         dropMaps = [...dropMaps, rec2];
         await saveDropRegistry();
-        registerDropMap(rec2);
+        registerDropMap(rec2, sessionImg372 || undefined);
       }
-      if (MAPS[id]) MAPS[id].img = dropPublicUrl(path) + "?t=" + Date.now();
+      if (MAPS[id]) MAPS[id].img = sessionImg372 || (dropPublicUrl(path) + "?t=" + Date.now());
     }
     await genYield();
+    /* APOC-V372: switchMap fires its own loadDraw for this map's
+       draw row — the second invocation that used to sit here was a
+       duplicate select whose render the canon-eq gate always
+       skipped; it is gone. Lighting is requested before the
+       vtt_active write (whose result nothing reads) instead of
+       after it, so the lighting request no longer waits two
+       round-trips. The __genTail372 flag defers switchMap's tray
+       scan out of the settle window (generation switches only;
+       switchMap itself is unchanged for every other caller). */
+    window.__genTail372 = true;
     switchMap(id);
-    await saveActiveMap();
-    loadDraw(true);
-    await genYield();
+    window.__genTail372 = false;
     loadLighting(true);
+    await genYield();
+    await saveActiveMap();
     return { id, name, shared, regOk, walls: walls.length, doors: L.doors.length, lights: lights.length, props: stampItems.length, rooms: L.rooms.length };
   }
 
@@ -15079,7 +15282,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-06-0145";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-06-0623";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
