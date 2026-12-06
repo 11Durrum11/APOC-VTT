@@ -8035,7 +8035,10 @@ setInterval(loadSharedEntries, 60000);
     return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
   }
   /* APOC-V329: brush stroke machinery. A stamp is one round entry:
-     radius = fogBrushCells x cellNow() map units, converted PER AXIS
+     radius = (fogBrushCells / 2) x cellNow() map units — the slider
+     labels the stamp's DIAMETER in cells (APOC-V363 fix: the labelled
+     size was applied as the radius, stamping at twice the labelled
+     size on both axes), converted PER AXIS
      (w% via MW, h% via MH — percent space is anisotropic, so w% != h%
      for a true circle on a non-square frame). Stamps land at most one
      per radius of travel along the path, and a stamp whose centre
@@ -8044,7 +8047,7 @@ setInterval(loadSharedEntries, 60000);
      drags. State mutates only at mouseup, with exactly one saveFog. */
   const fogR2 = v => Math.round(v * 100) / 100;
   function fogStampAt(p){
-    const R = fogBrushCells * cellNow();
+    const R = fogBrushCells * cellNow() / 2;   /* APOC-V363: radius is HALF the labelled diameter */
     /* APOC-V331 (F-D2): centre-clamp per axis — the stamp's centre is
        kept >= r and <= 100 - r on each axis, so no stamp extends past
        the map frame (x >= 0, y >= 0, x + w <= 100, y + h <= 100) while
@@ -8092,6 +8095,43 @@ setInterval(loadSharedEntries, 60000);
     const nx = Math.max(q.x, Math.min(cx, q.x + q.w)), ny = Math.max(q.y, Math.min(cy, q.y + q.h));
     const dx = (nx - cx) / (stamp.w / 2 || 1e-9), dy = (ny - cy) / (stamp.h / 2 || 1e-9);
     return dx * dx + dy * dy <= 1;
+  }
+  /* APOC-V363 (land380): Hide SUBTRACTS. fogSubtractRect(q, cut)
+     returns the remainder rectangles of rect entry q after the cut
+     rect is removed: no overlap -> [q]; full cover -> []; partial
+     overlap -> up to 4 remainder rects (left/right full-height
+     strips, then top/bottom strips between them), coordinates
+     rounded with fogR2 like every other fog entry. Only the cut
+     sub-area becomes hidden; the rest of q stays revealed. */
+  function fogSubtractRect(q, cut){
+    const qx2 = q.x + q.w, qy2 = q.y + q.h;
+    const cx1 = Math.max(q.x, cut.x), cy1 = Math.max(q.y, cut.y);
+    const cx2 = Math.min(qx2, cut.x + cut.w), cy2 = Math.min(qy2, cut.y + cut.h);
+    if (cx1 >= cx2 || cy1 >= cy2) return [q];
+    const out = [];
+    if (cx1 > q.x) out.push({ x: q.x, y: q.y, w: cx1 - q.x, h: q.h });
+    if (cx2 < qx2) out.push({ x: cx2, y: q.y, w: qx2 - cx2, h: q.h });
+    if (cy1 > q.y) out.push({ x: cx1, y: q.y, w: cx2 - cx1, h: cy1 - q.y });
+    if (cy2 < qy2) out.push({ x: cx1, y: cy2, w: cx2 - cx1, h: qy2 - cy2 });
+    return out.map(r => ({ x: fogR2(r.x), y: fogR2(r.y), w: fogR2(r.w), h: fogR2(r.h) })).filter(r => r.w > 0 && r.h > 0);
+  }
+  /* One Hide cut applied to the whole revealed set. Rect entries are
+     carved by fogSubtractRect. Round entries cannot be split by a
+     rect cut in this rect/ellipse entry model: a round entry is
+     removed only when the cut covers its whole bounding box or its
+     centre, and otherwise stands. */
+  function fogHideCut(cut){
+    const next = [];
+    for (const q of fogState.revealed) {
+      if (!q.o) { next.push(...fogSubtractRect(q, cut)); continue; }
+      const overlap = q.x < cut.x + cut.w && q.x + q.w > cut.x && q.y < cut.y + cut.h && q.y + q.h > cut.y;
+      if (!overlap) { next.push(q); continue; }
+      const containsBox = cut.x <= q.x && cut.y <= q.y && cut.x + cut.w >= q.x + q.w && cut.y + cut.h >= q.y + q.h;
+      const ccx = q.x + q.w / 2, ccy = q.y + q.h / 2;
+      const centreIn = ccx >= cut.x && ccx <= cut.x + cut.w && ccy >= cut.y && ccy <= cut.y + cut.h;
+      if (!containsBox && !centreIn) next.push(q);
+    }
+    fogState.revealed = next;
   }
   map.on("mousedown", e => {
     if (isProjecting()) return;
@@ -8214,7 +8254,16 @@ setInterval(loadSharedEntries, 60000);
         const ok = await saveFog(); renderFog();
         $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
       } else {
-        fogState.revealed = fogState.revealed.filter(q => !stroke.some(st => fogBrushHideHit(st, q)));
+        /* APOC-V363: brush Hide follows the same subtract rule per
+           stamp — rect entries are carved by the stamp's bounding
+           rect (fogHideCut), never deleted whole; round entries keep
+           the ellipse-hit removal (an ellipse-minus-ellipse cut is
+           not representable in this entry model). */
+        for (const st of stroke) {
+          const keep = [];
+          for (const q of fogState.revealed) { if (q.o) { if (!fogBrushHideHit(st, q)) keep.push(q); } else keep.push(...fogSubtractRect(q, st)); }
+          fogState.revealed = keep;
+        }
         const ok = await saveFog(); renderFog();
         $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
       }
@@ -8228,7 +8277,7 @@ setInterval(loadSharedEntries, 60000);
       const ok = await saveFog(); renderFog();
       $("gmStatus").textContent = ok ? "Area revealed for the players." : "Fog change didn't save — try again.";
     } else {
-      fogState.revealed = fogState.revealed.filter(q => !(q.x < r.x + r.w && q.x + q.w > r.x && q.y < r.y + r.h && q.y + q.h > r.y));
+      fogHideCut(r);   /* APOC-V363: subtract the dragged rect; overlapped entries are carved, not deleted */
       const ok = await saveFog(); renderFog();
       $("gmStatus").textContent = ok ? "Revealed areas touched by that drag are hidden again." : "Fog change didn't save — try again.";
     }
@@ -14775,7 +14824,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1937";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1951";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -24071,6 +24120,18 @@ if (typeof window !== "undefined") { window.convertFoundryScene = convertFoundry
       var lb = $("lightBtn"), fb = $("fogBtn");
       if (lb && lb.getAttribute("aria-pressed") === "true") return true;
       if (fb && fb.getAttribute("aria-pressed") === "true") return true;
+      /* APOC-V363 (land380): fog Reveal/Hide ARE armed tools. This
+         gate never saw them — it reads a "fogBtn" id that does not
+         exist (the fog set tab is fogTab) and never consulted the
+         Reveal/Hide arm state — so the stamp-drag surface claimed
+         presses that landed on a draw stamp while Reveal/Hide was
+         armed, preventDefaulted the pointerdown, and the fog stroke
+         never started (silently eaten, any stroke number). The arm
+         state lives on fogRevealBtn/fogHideBtn aria-pressed, set by
+         setArmed() in the fog block. */
+      var frb = $("fogRevealBtn"), fhb = $("fogHideBtn");
+      if (frb && frb.getAttribute("aria-pressed") === "true") return true;
+      if (fhb && fhb.getAttribute("aria-pressed") === "true") return true;
       var am = $("addMarkerBtn"), ap = $("addPlaceBtn"), pb = $("pingBtn"), rb = $("rulerBtn");
       if (am && am.getAttribute("aria-pressed") === "true") return true;
       if (ap && ap.getAttribute("aria-pressed") === "true") return true;
@@ -25264,7 +25325,7 @@ select,input[type="text"],input[type="number"]{background:#0d1017;color:#eef2fb;
       var sets = document.querySelectorAll(".ctl-set:not([hidden])");
       for (var i = 0; i < sets.length; i++) if (sets[i].id === "set-draw") drawOpen = true;
       if (drawOpen && dt && dt.value) return true;
-      var ids = ["addMarkerBtn", "addPlaceBtn", "pingBtn", "rulerBtn", "lightBtn", "fogBtn"];
+      var ids = ["addMarkerBtn", "addPlaceBtn", "pingBtn", "rulerBtn", "lightBtn", "fogBtn", "fogRevealBtn", "fogHideBtn"];   /* APOC-V363: fogRevealBtn/fogHideBtn added — fog Reveal/Hide arm state counts as a tool armed (see the stamp-drag toolArmed note) */
       for (var j = 0; j < ids.length; j++) { var b = $(ids[j]); if (b && b.getAttribute("aria-pressed") === "true") return true; }
     } catch(e){}
     return false;
