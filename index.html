@@ -15044,7 +15044,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-06-0447";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-06-0606";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -23261,6 +23261,15 @@ return module.exports; })();</script>
         var dam = JSON.parse(String(rd.result || ""));
         var out = window.__damV2.damToVtt(dam);
         if (!out || !out.ok) throw new Error("the converter rejected the file");
+        /* APOC-V370: entry cap on the .dam import, mirroring the
+           APOC-V369 .dd2vtt cap — checked right after conversion and
+           BEFORE the ground render / image upload / lighting write /
+           map switch below. Corpus basis: the largest real .dam in
+           the workspace (Knatchbull Alley) carries 431 walls; 2000
+           entries (walls + lights) is >4x that corpus maximum. */
+        var damWalls370 = (out.lighting && out.lighting.walls) || [];
+        var damLights370 = (out.lighting && out.lighting.lights) || [];
+        if (damWalls370.length + damLights370.length > 2000) throw new Error("the file carries " + damWalls370.length + " wall/door segments and " + damLights370.length + " lights — over the 2000-entry import limit, so nothing was imported");
         var W = out.meta.w, H = out.meta.h;
         if (!(W > 0 && H > 0)) throw new Error("no map dimensions in the file");
         var name = (file.name || out.meta.name || "DA import").replace(/\.dam$/i, "").slice(0, 60) || "DA import";
@@ -23488,6 +23497,15 @@ if (typeof window !== "undefined") { window.convertFoundryScene = convertFoundry
       var scene = JSON.parse(text);
       if (!isFoundryScene(scene)) throw new Error("not a Foundry scene (no scene size, or no walls with pixel coordinates)");
       var out = convertFoundryScene(scene);
+      /* APOC-V370: entry cap on the Foundry import, mirroring the
+         APOC-V369 .dd2vtt cap — checked right after conversion and
+         BEFORE the ground render / image upload / lighting write /
+         map switch below. Corpus basis: the largest geometry count
+         in any real import-corpus file is 431 walls (Knatchbull Alley
+         .dam); 2000 entries (walls + lights) is >4x that maximum. */
+      var fvWalls370 = out.lighting.walls || [];
+      var fvLights370 = out.lighting.lights || [];
+      if (fvWalls370.length + fvLights370.length > 2000) throw new Error("the file carries " + fvWalls370.length + " wall/door segments and " + fvLights370.length + " lights — over the 2000-entry import limit, so nothing was imported");
       var name = (out.meta.name || (file.name || "Foundry import").replace(/\.json$/i, "")).slice(0, 60) || "Foundry import";
       var id = "drop-fvtt-" + Date.now().toString(36);
       var ground = renderGroundF(out.meta);
