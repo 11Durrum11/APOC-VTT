@@ -4697,7 +4697,7 @@ setInterval(loadSharedEntries, 60000);
        that lands canonically equal to the fresh row writes
        nothing. The paint item is an ordinary item here — it is
        never dropped. */
-    syncDraw(key, changes, layers){
+    syncDraw(key, changes, layers, orderIds){
       return storeEnqueue323(key, async () => {
         try {
           const { data, error: rerr } = await db.from(SETTINGS_TABLE).select("value").eq("key", key).maybeSingle();
@@ -4797,7 +4797,21 @@ setInterval(loadSharedEntries, 60000);
             }
           }
           Store.drawDropped310 = dropped;
-          const value = { items: arr.filter(Boolean), layers: (layers !== null && layers !== undefined) ? storeClone323(layers) : (Array.isArray(fresh.layers) ? fresh.layers : []) };
+          /* APOC-V371: when the caller carries a live order
+             (orderIds), the written row's items follow it — the
+             ops above land by id in the fresh row's order, which
+             by itself can never persist a reorder. Records whose
+             ids are not in orderIds (added concurrently by another
+             saver) keep their fresh-row relative order at the end. */
+          let finalItems371 = arr.filter(Boolean);
+          if (Array.isArray(orderIds) && orderIds.length) {
+            const rank371 = new Map(); orderIds.forEach((id, i) => { if (id && !rank371.has(id)) rank371.set(id, i); });
+            const ranked371 = [], rest371 = [];
+            for (const r of finalItems371) { if (r && r.id && rank371.has(r.id)) ranked371.push(r); else rest371.push(r); }
+            ranked371.sort((x, y) => rank371.get(x.id) - rank371.get(y.id));
+            finalItems371 = ranked371.concat(rest371);
+          }
+          const value = { items: finalItems371, layers: (layers !== null && layers !== undefined) ? storeClone323(layers) : (Array.isArray(fresh.layers) ? fresh.layers : []) };
           if (markersCanonEq(value, { items: Array.isArray(fresh.items) ? fresh.items : [], layers: Array.isArray(fresh.layers) ? fresh.layers : [] })) { Store.ingestValue(key, fresh); return dropped === 0; }
           const { error } = await db.from(SETTINGS_TABLE).upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: "key" });
           if (error) return false;
@@ -7885,8 +7899,18 @@ setInterval(loadSharedEntries, 60000);
     drawHist.last = snap;
     const changes = storeRecordDiff323(drawShadow.items, drawItems);
     const layersChanged = !markersCanonEq(drawShadow.layers, drawLayers);
-    if (!changes.size && !layersChanged) return true;
-    const ok = await Store.syncDraw(drawKey(), changes, layersChanged ? drawLayers : null);
+    /* APOC-V371: the record diff is keyed by id, so a PURE reorder
+       (Bring front / Send back, vttDraw.reorder) diffs to nothing
+       and the new order was never written — the buttons moved the
+       live array and saved nothing. Detect an order change against
+       the shadow's id sequence and carry the live order into
+       syncDraw, which applies it to the row it writes. */
+    let orderChanged371 = false;
+    if (drawShadow.items.length === drawItems.length) {
+      for (let i = 0; i < drawItems.length; i++) { if ((drawShadow.items[i] && drawShadow.items[i].id) !== (drawItems[i] && drawItems[i].id)) { orderChanged371 = true; break; } }
+    }
+    if (!changes.size && !layersChanged && !orderChanged371) return true;
+    const ok = await Store.syncDraw(drawKey(), changes, layersChanged ? drawLayers : null, orderChanged371 ? drawItems.map(it => it && it.id) : null);
     if (ok) { drawShadow.items = storeClone323(drawItems); drawShadow.layers = storeClone323(drawLayers); }
     return ok;
   }
@@ -11710,16 +11734,27 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     }));
     setFromHex($("drawColor").value || "#e8a33d", false);
   })();
+  /* APOC-V371: To front / To back step the selected item ONE place
+     through the draw order (front = later in drawItems = painted
+     on top, the renderDraw iteration order) and save that step;
+     at the front/back extreme the click is a no-op and writes
+     nothing. (Before V371 the buttons jumped the item to the
+     array extreme and, the save diff being order-blind, wrote
+     nothing at all.) */
   $("drawFrontBtn").addEventListener("click", async () => {
     if (!selItem) return;
-    drawItems = drawItems.filter(it => it !== selItem); drawItems.push(selItem);
+    const i371 = drawItems.indexOf(selItem);
+    if (i371 < 0 || i371 >= drawItems.length - 1) return;
+    drawItems.splice(i371, 1); drawItems.splice(i371 + 1, 0, selItem);
     const ok = await saveDraw(); renderDraw(); renderSelection();
     drawStatusEl.textContent = ok ? "Brought to front." : "Didn't save — refreshed.";
     if (!ok) loadDraw(true);
   });
   $("drawBackBtn").addEventListener("click", async () => {
     if (!selItem) return;
-    drawItems = drawItems.filter(it => it !== selItem); drawItems.unshift(selItem);
+    const i371 = drawItems.indexOf(selItem);
+    if (i371 <= 0) return;
+    drawItems.splice(i371, 1); drawItems.splice(i371 - 1, 0, selItem);
     const ok = await saveDraw(); renderDraw(); renderSelection();
     drawStatusEl.textContent = ok ? "Sent to back." : "Didn't save — refreshed.";
     if (!ok) loadDraw(true);
@@ -15044,7 +15079,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-06-0606";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-06-0145";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -22608,6 +22643,16 @@ body select option,body select optgroup{background:#101216;color:#f5f5f5}
   var cand = null, drag = null, supUnit = null, supUntil = 0;
   document.addEventListener("pointerdown", function(e){
     if (e.button !== undefined && e.button !== 0) return;
+    /* APOC-V371: a press on the colour-wheel disc is a colour pick,
+       not a unit drag. This guard stopPropagation()s every press
+       inside a panel unit, and the wheel canvas listens for
+       pointerdown alone (its hex/RGB/brightness inputs were
+       already exempt via unitOf's input rule) — so the disc was
+       unpickable and every wheel-driven control that relies on a
+       disc pick, the draw Tint among them, was dead. Let wheel
+       picks through untouched; the unit stays draggable by the
+       rest of its field. */
+    if (e.target && e.target.closest && e.target.closest("#wheelCanvas")) return;
     var u = unitOf(e.target);
     if (!u) return;
         e.stopPropagation();
