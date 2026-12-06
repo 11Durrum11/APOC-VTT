@@ -8495,9 +8495,11 @@ setInterval(loadSharedEntries, 60000);
     "saint-james": { name: "Arcanic Rendez-Vous — Saint James's floors", img: "assets/maps/saint-james-floors.webp", w: 1662, h: 1077, cell: 50 }
   };
   const ACTIVE_KEY = "vtt_active";
+  let activeSwitchEpoch376 = 0;   /* APOC-V359 (land376): bumped by every local switchMap; a loadActiveMap whose read started before a local switch must not yank the table back to the map it read */
   function switchMap(id){
     const def = MAPS[id];
     if (!def) return;
+    activeSwitchEpoch376++;   /* APOC-V359: any in-flight loadActiveMap read is now stale */
     hoverHide311();   /* APOC-V311: a map switch retires any hover preview */
     currentMapId = id;
     mapRot = 0;     MW = def.w; MH = def.h; CELL = def.cell;
@@ -8540,7 +8542,8 @@ setInterval(loadSharedEntries, 60000);
     try { loadTerrain(); } catch (e) {}   /* APOC-V352: terrain follows the map switch on the same path as the draw layer */
     setStatus(`Map loaded: ${def.name}.`);
   }
-  async function saveActiveMap(){ return Store.mergeRow(ACTIVE_KEY, { mapId: currentMapId }); }   /* APOC-V307: the read-merge this function always did, now inside the Store queue */
+  let activeSavePending376 = 0;   /* APOC-V359 (land376): local active-map saves in flight */
+  async function saveActiveMap(){ activeSavePending376++; try { return await Store.mergeRow(ACTIVE_KEY, { mapId: currentMapId }); } finally { activeSavePending376--; } }   /* APOC-V307: the read-merge this function always did, now inside the Store queue */
 
     const rotImgCache = new Map();
   function rotateCanvasCopy(src, rot){
@@ -8623,7 +8626,9 @@ setInterval(loadSharedEntries, 60000);
     if (!ok) loadVttSettings(true);
   });
   async function loadActiveMap(){
+    const epoch376 = activeSwitchEpoch376;
     const { data } = await db.from(SETTINGS_TABLE).select("value").eq("key", ACTIVE_KEY).maybeSingle();
+    if (epoch376 !== activeSwitchEpoch376 || activeSavePending376 > 0) return; /* APOC-V359: a local switch happened while this read was in flight, or a local switch's save has not landed yet — either way this read can only see the pre-switch row; discarding it, the next poll converges on the saved row */
     const id = data && data.value && MAPS[data.value.mapId] ? data.value.mapId : "faerun";
     if (id !== currentMapId) switchMap(id);
   }
@@ -10108,14 +10113,29 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
   };
   let terrainRec = null, terrainCells = {}, terrainFor = null, terrainLayer = null;
   let terrainMode = null, terrainStroke = null, terrainUndoStack = [];
+  /* APOC-V359 (land376): terrain load/save freshness guards. A load
+     may apply ONLY the newest snapshot for the map it was started
+     for, taken after the last stroke save, with no stroke in hand.
+     Anything older is a straggler from the switch/reload pile-up
+     (the 900 ms interval spawned a fresh load every tick while
+     terrainFor lagged) and must never replace live cells: a stale
+     completion overwrote just-painted strokes in memory, and the
+     next stroke's save then cemented the loss in the store. */
+  let terrainLoadSeq359 = 0, terrainSaveSeq359 = 0, terrainLoadInFlight359 = null;
   const terrainStatus = msg => { const el = $("terrainStatus"); if (el) el.textContent = msg; };
   function terrainSeedFor(id){ let h = 2166136261; for (const c of String(id)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) || 1; }
   async function loadTerrain(){
     if (!db) return;
     const forMap = currentMapId, forKey = terrainKey();
-    const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", forKey).maybeSingle();
+    if (terrainLoadInFlight359 === forMap) return; /* APOC-V359: one load per map at a time — no straggler pile-up */
+    terrainLoadInFlight359 = forMap;
+    const seq359 = ++terrainLoadSeq359, savedAtStart359 = terrainSaveSeq359;
+    let data, error;
+    try { ({ data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", forKey).maybeSingle()); }
+    finally { if (terrainLoadInFlight359 === forMap) terrainLoadInFlight359 = null; }
     if (error) return;
     if (currentMapId !== forMap) return; /* switched mid-load: discard; the interval reloads for the new map */
+    if (seq359 !== terrainLoadSeq359 || savedAtStart359 !== terrainSaveSeq359 || terrainStroke) return; /* APOC-V359: stale snapshot (a newer load started, a stroke saved, or a stroke is in hand) — the live cells are newer than this snapshot; discard it, never overwrite a stroke */
     const v = (data && data.value && typeof data.value === "object") ? data.value : null;
     terrainRec = { v: 1, seed: (v && typeof v.seed === "number") ? v.seed : terrainSeedFor(currentMapId), cells: (v && v.cells && typeof v.cells === "object") ? v.cells : {} };
     terrainCells = terrainRec.cells;
@@ -10126,7 +10146,13 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
   async function saveTerrain(){
     if (!terrainRec) terrainRec = { v: 1, seed: terrainSeedFor(currentMapId), cells: terrainCells };
     terrainRec.cells = terrainCells;
-    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: terrainKey(), value: { v: 1, seed: terrainRec.seed, cells: terrainCells }, updated_at: new Date().toISOString() }, { onConflict: "key" });
+    /* APOC-V359: pin the key, seed and a COPY of the cells at call
+       time, and stamp the save sequence BEFORE the upsert flies —
+       a load that started before this save can now tell its
+       snapshot predates the stroke and must discard itself. */
+    const forKey359 = terrainKey(), seed359 = terrainRec.seed, cells359 = { ...terrainCells };
+    terrainSaveSeq359++;
+    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: forKey359, value: { v: 1, seed: seed359, cells: cells359 }, updated_at: new Date().toISOString() }, { onConflict: "key" });
     return !error;
   }
   const terrainTileCache = {};
@@ -14477,7 +14503,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1636";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1058";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
