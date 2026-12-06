@@ -5227,6 +5227,18 @@ setInterval(loadSharedEntries, 60000);
        other maps' shelved records are only as fresh as the loader. */
     if (pinsTrayState.open && typeof loadTrayAll303 === "function") loadTrayAll303(true);
   }
+  /* APOC-V365 (land382): the v3.02 clamp inside pinsTrayApply only
+     runs when the tray is applied (boot / toggle / lock) — a tray
+     left OPEN while the viewport shrinks (device rotation, window
+     resize, a desktop seat restored and then viewed at phone size)
+     was never re-applied, so its stored desktop seat kept it up to
+     ~45% off a phone screen with the close button untappable
+     (full-audit D-C4: seat l=258 w=304, right edge x=562 at 390px).
+     Re-apply on resize while the tray is open: pinsTrayApply clamps
+     any stored seat fully into the current viewport and writes the
+     corrected seat back; a seat already legal is untouched, and
+     desktop geometry is unchanged. */
+  window.addEventListener("resize", () => { if (pinsTrayState.open) pinsTrayApply(); });
   pinsTabBtn.addEventListener("click", () => pinsTrayToggle());
   pinsTrayEl.querySelector("#pinsTrayClose").addEventListener("click", () => pinsTrayToggle(false));
   pinsTrayLockBtn.addEventListener("click", () => { pinsTrayState.locked = !pinsTrayState.locked; pinsTraySave(); pinsTrayApply(); });
@@ -5274,18 +5286,28 @@ setInterval(loadSharedEntries, 60000);
        releasing the drag back over the tray panel cancels it: no
        placement, no save. This is the touch-reachable counterpart of
        the Esc cancel — a phone has no Esc, and at phone size the map
-       fills the screen so there is no off-map drop zone. The tray
-       floats over the map, so this check runs BEFORE the map-bounds
-       check below. Applies to mouse drags identically. */
-    const tr = pinsTrayEl.getBoundingClientRect();
-    if (e.clientX >= tr.left && e.clientX <= tr.right && e.clientY >= tr.top && e.clientY <= tr.bottom) return;
-    /* APOC-V312 (v3.12, 2026-11-16): a FOREIGN entry (its home map
-       is not the map on screen) is MOVED to the viewed map at the
-       drop point — see moveEntry312. */
+       fills the screen so there is no off-map drop zone. Applies to
+       mouse drags identically. (APOC-V365, land382: the check itself
+       now stands below the foreign-entry route — see there.) */
     const r = mapEl.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
     const p = toXY(map.containerPointToLatLng(L.point(e.clientX - r.left, e.clientY - r.top)));
+    /* APOC-V312 (v3.12, 2026-11-16): a FOREIGN entry (its home map
+       is not the map on screen) is MOVED to the viewed map at the
+       drop point — see moveEntry312. APOC-V365 (land382): the foreign
+       route is evaluated BEFORE the V302 drop-back-on-the-tray cancel
+       below — the tray panel floats over the map, so a cross-map drag
+       released over board area the panel happens to cover was
+       silently swallowed by the cancel and the v3.12 move never fired
+       (full-audit D-C3: a shelved bastion-city place dropped at the
+       board point under the tray's footprint produced zero writes and
+       no signal, while the same-id refusal — dropped clear of the
+       panel — fired). The V302 cancel itself is unchanged for
+       same-map entries: dropping one back over the tray still cancels
+       with no save. */
     if (ent.mapId !== currentMapId) { if (typeof moveEntry312 === "function") await moveEntry312(ent, p); return; }
+    const tr = pinsTrayEl.getBoundingClientRect();
+    if (e.clientX >= tr.left && e.clientX <= tr.right && e.clientY >= tr.top && e.clientY <= tr.bottom) return;
     if (ent.store === "places") {
       const pl = ent.rec;
       const nx = Math.round(p.x * 100) / 100, ny = Math.round(p.y * 100) / 100;
@@ -6219,7 +6241,7 @@ setInterval(loadSharedEntries, 60000);
       if (rec.locked !== undefined) newRec.locked = rec.locked;
       if (rec.grp) newRec.grp = rec.grp;
       if (rec.atlas) newRec.atlas = true;
-      if (rec.t) newRec.t = rec.t;
+      /* APOC-V365 (land382): the translated record carries exactly the v3.12 ruled shape — {id, kind:"place", name<-n, note<-d, x/y, gm, imgs, tray:false} plus locked/grp/atlas only when the source carried them; the source place's t label is not carried. */
     }
     /* Refusal pre-check (READS only, zero writes): the landing
        store already holding this id would make the put a silent
@@ -6764,7 +6786,7 @@ setInterval(loadSharedEntries, 60000);
         onMove: (s, ll) => { if (window.__apocGroupDrag) window.__apocGroupDrag.move(tk, ll, m); },
         onCancel: () => { if (window.__apocGroupDrag) window.__apocGroupDrag.cancel(tk); },
         onClick: () => {
-          if (apocCondArmed()) { openCondPopup(tk, m); return; }
+          if (apocCondArmed()) { setTimeout(() => { if (apocCondArmed()) openCondPopup(tk, tokenMarkers[tk.id] || m); }, 0); return; }   /* APOC-V365 (land382): the open is deferred one tick — openCondPopup ran synchronously inside the pointer machine's pointerup dispatch, and the press's own trailing click event then reached Leaflet, whose popup closeOnClick closed the just-opened popup in the same gesture (the popup itself and its chip saves were always healthy via direct invocation). Deferred, the click settles first and the popup stays. Unarmed routing below is byte-identical. */
           if (isProjecting() || document.body.classList.contains("map-expanded")) {
             L.popup().setLatLng(m.getLatLng()).setContent(`<b>${esc(tk.name)}</b>${tk.maxHp > 0 ? `<br>HP ${tk.hp || 0}/${tk.maxHp}` : ""}`).openOn(map);
             return;
@@ -14834,7 +14856,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1927";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1950";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
