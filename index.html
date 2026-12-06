@@ -8398,6 +8398,20 @@ setInterval(loadSharedEntries, 60000);
   function parseExpr(expr){
     const cleaned = String(expr || "").replace(/\s+/g, "");
     if (!cleaned) return null;
+    /* APOC-V368 (land385): OPERATOR DISCIPLINE — the /[+-]?[^+-]+/g
+       split below silently DROPS an operator that carries no term:
+       a trailing operator ("2d6+"), a doubled operator ("2d6++3",
+       "2d6--3", "2d6+-3") and a leading operator ("+2d6", "-3") all
+       parsed as if the stray operator were not there, so malformed
+       input rolled instead of being refused like every other bad
+       expression. Gate the cleaned string on the exact grammar the
+       splitter implements for well-formed input — term (op term)*,
+       a term being NdM or a flat number — before splitting. Every
+       expression the grammar accepts splits and scores byte-
+       identically to before (multi-term, signs between terms,
+       whitespace forms, "d6", upper-case D); every operator anomaly
+       now returns null: 0 writes + the established refusal message. */
+    if (!/^(?:\d*d\d+|\d+)(?:[+-](?:\d*d\d+|\d+))*$/i.test(cleaned)) return null;
     const parts = cleaned.match(/[+-]?[^+-]+/g);
     if (!parts) return null;
     let total = 0;
@@ -8600,16 +8614,92 @@ setInterval(loadSharedEntries, 60000);
   const stripCtl = L.control({ position: "topright" });
   stripCtl.onAdd = () => { const d = L.DomUtil.create("div", "init-strip"); d.id = "initStrip"; d.hidden = true; return d; };
   stripCtl.addTo(map);
+  /* APOC-V368 (land385): TURN-ADVANCE OP LEDGER — the initiative row
+     carries ops385, the ids of the Next/Prev advances whose effect is
+     included in the stored turn/round (the dice_log epoch discipline
+     applied to the turn counter). loadInit / freshInit356 keep this
+     page's copy in step with the row; saveInit writes it back ONLY
+     when non-empty, so a row no advance has touched keeps its exact
+     legacy {order,turn,round} shape and every non-advance action
+     writes byte-identically to before. */
+  let initOps385 = [];
+  function initCaptureOps385(v385){ initOps385 = (v385 && Array.isArray(v385.ops385)) ? v385.ops385.slice(-8) : []; }
   async function loadInit(quiet){
     const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", "initiative").maybeSingle();
     if (error) return;
-    if (data && data.value && Array.isArray(data.value.order)) initState = { order: data.value.order, turn: data.value.turn || 0, round: data.value.round || 1 };
+    if (data && data.value && Array.isArray(data.value.order)) { initState = { order: data.value.order, turn: data.value.turn || 0, round: data.value.round || 1 }; initCaptureOps385(data.value); }
     renderInit();
   }
   async function saveInit(){
-    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "initiative", value: initState, updated_at: new Date().toISOString() }, { onConflict: "key" });
+    const value385 = initOps385.length ? { order: initState.order, turn: initState.turn, round: initState.round, ops385: initOps385.slice(-8) } : initState;
+    const { error } = await db.from(SETTINGS_TABLE).upsert({ key: "initiative", value: value385, updated_at: new Date().toISOString() }, { onConflict: "key" });
     return !error;
   }
+  /* APOC-V368 (land385): SIMULTANEOUS-ADVANCE COMPOSITION — the
+     verify-and-repair that closed the dice race (land375), applied
+     to Next/Prev. freshInit356's re-read-before-compute narrowed the
+     window but two screens pressing Next in the same moment still
+     both computed from the same turn and the later whole-state write
+     rewound the earlier advance (turn ended at +1, not +2). The turn
+     value alone cannot distinguish "my write landed" from "the other
+     screen's identical write landed", so each advance carries a
+     unique op id in ops385: after writing, the handler re-reads; if
+     its op id is in the stored ledger its advance is counted and it
+     stops (uncontended: reads only, exactly 1 write, as before); if
+     the ledger lacks its id, a simultaneous advance overwrote this
+     one — it re-applies its own step ONTO the fresh state (ledger
+     now naming both ops) and writes once more, so the two advances
+     compose to +2. Bounded at 3 verify rounds. */
+  async function saveInitAdvance385(apply385){
+    const myOp385 = "a" + Date.now().toString(36) + "-" + (++initOpSeq385).toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+    apply385();
+    initOps385 = [...initOps385, myOp385].slice(-8);
+    await saveInit();
+    for (let attempt385 = 0; attempt385 < 3; attempt385++) {
+      await freshInit356();
+      if (initOps385.includes(myOp385)) break;
+      if (!initState.order.length) break;
+      apply385();
+      initOps385 = [...initOps385, myOp385].slice(-8);
+      await saveInit();
+    }
+    renderInit();
+    /* Delayed anti-entropy re-check (the dice discipline's second
+       half): the verify above can still be raced by an overwrite
+       that lands AFTER it read — this page saw its own op in the
+       ledger, stopped, and the other screen's identical write then
+       landed on top. Both writes land within the handlers' first
+       pass, so a re-read ~1.8 s later sees the final state: if this
+       advance's op is no longer in the ledger it was the victim —
+       re-apply its step onto the fresh state once (the ledger then
+       names both ops, and the other screen's own re-check sees its
+       op present and stands down). Reads only when the op is
+       present, so an uncontended advance stays exactly 1 write; a
+       later legitimate action (Prev, End, Start, edits) always
+       carries the ledger forward through freshInit356 + saveInit,
+       so a counted op is never re-applied. */
+    const intended385 = { turn: initState.turn, round: initState.round, ids: initState.order.map(o385 => o385.tokenId).join(",") };
+    setTimeout(() => {
+      (async () => {
+        await freshInit356();
+        if (initOps385.includes(myOp385)) { renderInit(); return; }
+        if (!initState.order.length) return;
+        /* Repair ONLY the convicted pattern: the stored row is
+           still this combat (same combatant sequence) sitting at
+           exactly the turn/round this advance intended — i.e. the
+           other screen's identical write is what stands. A row
+           that has since moved on (later actions, a new combat)
+           is not this race's outcome and is left alone. */
+        if (initState.turn !== intended385.turn || initState.round !== intended385.round) return;
+        if (initState.order.map(o385 => o385.tokenId).join(",") !== intended385.ids) return;
+        apply385();
+        initOps385 = [...initOps385, myOp385].slice(-8);
+        await saveInit();
+        renderInit();
+      })().catch(() => {});
+    }, 1800);
+  }
+  let initOpSeq385 = 0;
   /* APOC-V339 (land356): INITIATIVE WRITE DISCIPLINE (Pass-2 Cluster D, D-F1 + D-F2).
      (1) An in-progress row edit survives every re-render: renderInit captures the
      focused input's uncommitted value (tracked by combatant tokenId, so it follows
@@ -8630,7 +8720,7 @@ setInterval(loadSharedEntries, 60000);
   let initRenderGuard356 = false;
   async function freshInit356(){
     const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", "initiative").maybeSingle();
-    if (!error && data && data.value && Array.isArray(data.value.order)) initState = { order: data.value.order, turn: data.value.turn || 0, round: data.value.round || 1 };
+    if (!error && data && data.value && Array.isArray(data.value.order)) { initState = { order: data.value.order, turn: data.value.turn || 0, round: data.value.round || 1 }; initCaptureOps385(data.value); }
     return initState;
   }
   function initRowIdx356(tokenId, fallback){
@@ -8743,16 +8833,24 @@ setInterval(loadSharedEntries, 60000);
   $("initNextBtn").addEventListener("click", async () => {
     await freshInit356();
     if (!initState.order.length) return;
-    initState.turn++;
-    if (initState.turn >= initState.order.length) { initState.turn = 0; initState.round++; }
-    await saveInit(); renderInit();
+    /* APOC-V368: the step itself is unchanged (advance, wrap to 0
+       with round++); it now lands through saveInitAdvance385 so a
+       simultaneous Next from another screen composes instead of
+       rewinding this one. Uncontended: exactly 1 write. */
+    await saveInitAdvance385(() => {
+      initState.turn++;
+      if (initState.turn >= initState.order.length) { initState.turn = 0; initState.round++; }
+    });
   });
   $("initPrevBtn").addEventListener("click", async () => {
     await freshInit356();
     if (!initState.order.length) return;
-    initState.turn--;
-    if (initState.turn < 0) { initState.turn = initState.order.length - 1; initState.round = Math.max(1, initState.round - 1); }
-    await saveInit(); renderInit();
+    /* APOC-V368: same composition discipline as Next, mirrored step
+       (back, wrap to last with round-- floored at 1). */
+    await saveInitAdvance385(() => {
+      initState.turn--;
+      if (initState.turn < 0) { initState.turn = initState.order.length - 1; initState.round = Math.max(1, initState.round - 1); }
+    });
   });
   $("initEndBtn").addEventListener("click", async () => {
     await freshInit356();
@@ -10048,6 +10146,15 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
   function isDd2vttFile(file){
     return !!file && /\.(dd2vtt|uvtt)$/i.test(file.name || "");
   }
+  /* APOC-V368 (land385): the .dd2vtt file's own grid, carried into
+     addDroppedFile for the duration of the import's image drop only:
+     the source's resolution.pixels_per_grid becomes the registered
+     map def's cell (the page's convention — the .dd2vtt export reads
+     def.cell back out as pixels_per_grid and derives map_size as
+     MW/cell x MH/cell, so registering the source grid makes the
+     export frame the source's frame). Null for every ordinary image
+     drop, which keeps the established dropCell estimate. */
+  let dd2vttCell385 = null;
   async function addDd2vttFile(file){
     try {
       const text = await file.text();
@@ -10064,7 +10171,9 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
       const base = (file.name || "Dungeon Alchemist map").replace(/\.(dd2vtt|uvtt)$/i, "").slice(0, 56) || "Dungeon Alchemist map";
       const imgFile = new File([new Blob([bytes], { type })], base + "." + ext, { type });
       const before = new Set(Object.keys(MAPS));
-      await addDroppedFile(imgFile);
+      const ppg385 = Number(uvtt.resolution && uvtt.resolution.pixels_per_grid);
+      dd2vttCell385 = (ppg385 > 0 && isFinite(ppg385)) ? Math.round(ppg385) : null;
+      try { await addDroppedFile(imgFile); } finally { dd2vttCell385 = null; }
       const newId = Object.keys(MAPS).find(id => !before.has(id) && MAPS[id] && MAPS[id].drop);
       if (!newId) { drawStatusEl.textContent = "The .dd2vtt image was added, but the new map could not be identified — its lighting was not written."; return; }
       let ok = false;
@@ -10073,7 +10182,23 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
            creation — through the Store's putRow. */
         ok = await Store.putRow(newId === "faerun" ? "vtt_light" : `vtt_light_${newId}`, converted);
       } catch(e) { ok = false; }
-      if (ok && currentMapId === newId) { try { await loadLighting(true); } catch(e) {} }
+      if (ok && currentMapId === newId) {
+        /* APOC-V368 (land385): LIVE-LOAD FIX — the board switched to
+           this map inside addDroppedFile, BEFORE this lighting row
+           existed: that switch-time loadLighting read the missing
+           row, applied the empty state and claimed lightAppliedKey
+           for this map. putRow then ingested the written value into
+           the Store's value cache, so the load below saw a
+           canonically-unchanged row behind an already-claimed key
+           and the diff gate skipped it — the imported walls/lights
+           sat in the store but never went live (and every later poll
+           hit the same gate). The .dam / Foundry importers never hit
+           this because they write the row BEFORE the switch and
+           reload. Release the claimed key so this load applies the
+           row in full, exactly like every other map's load. */
+        try { lightAppliedKey = null; } catch(e) {}
+        try { await loadLighting(true); } catch(e) {}
+      }
       drawStatusEl.textContent = ok
         ? `"${base}" imported from Dungeon Alchemist — ${converted.walls.length} wall/door segments and ${converted.lights.length} lights saved for everybody. Note: UVTT can't tell doors from windows, so any windows in the file came in as open doors.`
         : `"${base}" was added as a map, but its Dungeon Alchemist lighting didn't save — other screens can't load its walls/lights yet.`;
@@ -10782,6 +10907,10 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
       return;
     }
     const rec = { id, name, w: dims.w, h: dims.h, path, cat: "Maps", folder: "drop", src: "drop", manual: true };
+    /* APOC-V368 (land385): a .dd2vtt import registers its source
+       grid (see dd2vttCell385); registerDropMap's rec.cell path then
+       gives the def that cell instead of the dropCell estimate. */
+    if (dd2vttCell385 > 0) rec.cell = dd2vttCell385;
     if (sha) rec.sha256 = sha;
     dropMaps = [...dropMaps.filter(m => m.id !== id), rec];
     const saved = await saveDropRegistry();
@@ -14907,7 +15036,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-2024";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-2301";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
