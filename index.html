@@ -10161,6 +10161,14 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
       const uvtt = JSON.parse(text);
       if (!uvtt || typeof uvtt !== "object" || !uvtt.image) throw new Error("no embedded map image");
       const converted = convertDd2vtt(uvtt);
+      /* APOC-V369 (F-IMP-1): entry cap on the .dd2vtt import, checked
+         BEFORE the image upload / map switch / lighting write below.
+         Corpus basis: the largest real .dd2vtt in the workspace
+         (sample-room) carries 8 segments; the largest geometry count
+         in any real import-corpus file is 431 walls (Knatchbull Alley
+         .dam). 2000 entries is >4x that corpus maximum. */
+      var impEntries369 = converted.walls.length + converted.lights.length;
+      if (impEntries369 > 2000) throw new Error("the file carries " + converted.walls.length + " wall/door segments and " + converted.lights.length + " lights — over the 2000-entry import limit, so nothing was imported");
       const b64 = String(uvtt.image).replace(/^data:[^,]*,/, "").replace(/\s+/g, "");
       const bin = atob(b64);
       const bytes = new Uint8Array(bin.length);
@@ -15036,7 +15044,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-2301";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-06-0447";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -19595,7 +19603,81 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     var json = null;
     try { json = JSON.parse(new TextDecoder().decode(u8.subarray(20, 20 + clen))); } catch(e) { return "that GLB's scene data couldn't be read — the file looks corrupt."; }
     if (!json || !json.asset || !json.asset.version) return "that GLB carries no scene data — the file looks corrupt.";
+    /* APOC-V369 (F-IMP-2): the declared glTF version must be 2.0 —
+       previously only its presence was checked, never its value. */
+    if (String(json.asset.version) !== "2.0") return "that GLB declares glTF " + json.asset.version + " — the loader takes glTF 2.0 models.";
+    /* APOC-V369 (F-IMP-3, structural half): walk the chunk table and
+       verify every buffer / bufferView / accessor stays inside the
+       bytes the file actually carries. */
+    var chunks = [], coff = 12, binLen = -1;
+    while (coff + 8 <= buf.byteLength) {
+      var chl = dv.getUint32(coff, true), cht = dv.getUint32(coff + 4, true);
+      if (coff + 8 + chl > buf.byteLength) return "that GLB is truncated (a chunk runs past the end of the file).";
+      chunks.push({ len: chl, type: cht, data: coff + 8 });
+      if (cht === 0x004E4942 && binLen < 0) binLen = chl;
+      if (chl === 0) break;
+      coff += 8 + chl;
+    }
+    var bufs = Array.isArray(json.buffers) ? json.buffers : [];
+    for (var bi = 0; bi < bufs.length; bi++) {
+      if (!bufs[bi] || bufs[bi].uri) continue;
+      if (binLen < 0) return "that GLB's binary data chunk is missing — the file looks corrupt.";
+      if (!(bufs[bi].byteLength >= 0) || bufs[bi].byteLength > binLen) return "that GLB declares more geometry data than its binary chunk holds — the file looks corrupt.";
+    }
+    var bvs = Array.isArray(json.bufferViews) ? json.bufferViews : [];
+    for (var vi = 0; vi < bvs.length; vi++) {
+      var bv = bvs[vi]; if (!bv) continue;
+      var bb = bufs[bv.buffer || 0];
+      if (!bb || typeof bb.byteLength !== "number") return "that GLB's scene data points at data that isn't there — the file looks corrupt.";
+      if (!((bv.byteOffset || 0) >= 0) || !(bv.byteLength >= 0) || (bv.byteOffset || 0) + bv.byteLength > bb.byteLength) return "that GLB's scene data runs past its geometry data — the file looks corrupt.";
+    }
+    var COMP369 = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }, NC369 = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
+    var accs = Array.isArray(json.accessors) ? json.accessors : [];
+    for (var ai = 0; ai < accs.length; ai++) {
+      var ac = accs[ai]; if (!ac || ac.bufferView === undefined) continue;
+      var abv = bvs[ac.bufferView];
+      if (!abv) return "that GLB's scene data points at data that isn't there — the file looks corrupt.";
+      var esz = (COMP369[ac.componentType] || 0) * (NC369[ac.type] || 0);
+      if (!esz || !(ac.count >= 0)) return "that GLB's scene data couldn't be read — the file looks corrupt.";
+      var need = (ac.byteOffset || 0) + (abv.byteStride ? (ac.count > 0 ? (ac.count - 1) * abv.byteStride + esz : 0) : ac.count * esz);
+      if (need > abv.byteLength) return "that GLB's scene data runs past its geometry data — the file looks corrupt.";
+    }
     return "";
+  }
+  /* APOC-V369 (F-IMP-3, decode half): every embedded image must
+     actually decode in the browser. A GLB whose texture bytes are
+     damaged can pass every structural check yet fail the loader's
+     own texture decode — such a model must never register. Runs
+     only after pjValidateGlb passes; returns "" or a refusal. */
+  async function pjValidateGlbImages(buf){
+    try {
+      var dv = new DataView(buf), u8 = new Uint8Array(buf);
+      var clen = dv.getUint32(12, true);
+      var json = JSON.parse(new TextDecoder().decode(u8.subarray(20, 20 + clen)));
+      var imgs = Array.isArray(json.images) ? json.images : [];
+      if (!imgs.length) return "";
+      var binData = -1, coff = 12;
+      while (coff + 8 <= buf.byteLength) {
+        var chl = dv.getUint32(coff, true), cht = dv.getUint32(coff + 4, true);
+        if (cht === 0x004E4942) { binData = coff + 8; break; }
+        if (chl === 0) break;
+        coff += 8 + chl;
+      }
+      if (binData < 0) return "that GLB's binary data chunk is missing — the file looks corrupt.";
+      var bvs = Array.isArray(json.bufferViews) ? json.bufferViews : [];
+      for (var ii = 0; ii < imgs.length; ii++) {
+        var im = imgs[ii];
+        if (!im || im.bufferView === undefined) continue;
+        var ibv = bvs[im.bufferView];
+        if (!ibv) return "that GLB's texture data points at data that isn't there — the file looks corrupt.";
+        var bytes = u8.subarray(binData + (ibv.byteOffset || 0), binData + (ibv.byteOffset || 0) + ibv.byteLength);
+        var bmp = null;
+        try { bmp = await createImageBitmap(new Blob([bytes], { type: im.mimeType || "image/png" })); } catch(e) { bmp = null; }
+        if (!bmp || !bmp.width) return "that GLB carries a texture image that can't be read — the file looks corrupt.";
+        try { bmp.close(); } catch(e) {}
+      }
+      return "";
+    } catch(e) { return "that GLB's scene data couldn't be read — the file looks corrupt."; }
   }
   function pjPlaceholderTop(name){
     var cv = document.createElement("canvas"); cv.width = 256; cv.height = 256;
@@ -19648,6 +19730,8 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     try { buf = await file.arrayBuffer(); } catch(e) { say("That file couldn't be read — nothing was added."); return; }
     var bad = pjValidateGlb(buf);
     if (bad) { say("Skipped \"" + file.name + "\" — " + bad); return; }
+    var badImg = await pjValidateGlbImages(buf);
+    if (badImg) { say("Skipped \"" + file.name + "\" — " + badImg); return; }
     var name = ((cfg.name || "").trim() || (file.name || "Model").replace(/\.glb$/i, "")).slice(0, 60) || "Model";
     var fw = Math.max(1, Math.min(20, parseInt(cfg.fw, 10) || 1)), fh = Math.max(1, Math.min(20, parseInt(cfg.fh, 10) || 1));
     var cat = cfg.cat || "Props";
