@@ -4720,6 +4720,22 @@ setInterval(loadSharedEntries, 60000);
              drop fails the write's return value — success is never
              reported for an op that did not land. */
           let dropped = 0;
+          /* APOC-V361 (D3): when a paint record/patch lands for a
+             layer, every OTHER paint item for that layer in the fresh
+             row is a race snapshot of the same canvas (the paint path
+             keeps exactly one live canvas per layer — see saveDraw's
+             V361 dedupe) and is dropped from the row on this save, so
+             a paint save leaves exactly one paint item per layer even
+             when the duplicates were never loaded into this page's
+             memory. */
+          const sweepPaint361 = keepIdx => {
+            const keep = arr[keepIdx];
+            if (!keep || keep.type !== "paint") return;
+            const lid361 = keep.layer || (keep.gm ? "gm" : "shared");
+            arr.forEach((r, i) => {
+              if (i !== keepIdx && r && r.type === "paint" && (r.layer || (r.gm ? "gm" : "shared")) === lid361) { arr[i] = null; if (r.id) idx.delete(r.id); }
+            });
+          };
           for (const [id, ch] of changes) {
             if (ch.backfill) {
               /* APOC-V310: persist a load-minted id onto the stored
@@ -4737,13 +4753,26 @@ setInterval(loadSharedEntries, 60000);
                 let ci = arr.findIndex(r => r && !r.id && markersCanonEq(r, ch.canon));
                 if (ci < 0) ci = arr.findIndex(r => r && drawCanonEqNoId310(r, ch.canon));
                 if (ci >= 0) { const rid = arr[ci] && arr[ci].id; arr[ci] = null; if (rid) idx.delete(rid); }
-                else dropped++;
+                /* APOC-V361 (D4): no copy of the record exists in the
+                   fresh row under its id or its canon — the delete's
+                   end state (record absent) already holds, most often
+                   because an earlier queued save from this same page
+                   already landed it (an erase click fires eraseAt's
+                   save and the raster stroke's save back to back; both
+                   diffs are computed against the same lagging shadow,
+                   so the second save re-carries the delete). That is a
+                   landed delete, not a drop: counting it dropped made
+                   the erase report "didn't save" for an erase that
+                   verifiably landed. The V310 canon searches above
+                   still run first, so a delete whose copy IS present
+                   but unmatchable is unaffected. */
               }
               else dropped++;
               continue;
             }
             if (ch.record) {
               if (idx.has(id)) arr[idx.get(id)] = storeClone323(ch.record); else { arr.push(storeClone323(ch.record)); idx.set(id, arr.length - 1); }
+              sweepPaint361(idx.get(id));
               continue;
             }
             if (ch.patch) {
@@ -4753,7 +4782,7 @@ setInterval(loadSharedEntries, 60000);
                  so a field removal (e.g. clearing a stamp's tint)
                  merged back to the fresh row and the write was
                  silently skipped. Honour the deletion explicitly. */
-              if (idx.has(id)) { const tgt354 = arr[idx.get(id)]; Object.assign(tgt354, storeClone323(ch.patch)); for (const k of Object.keys(ch.patch)) if (ch.patch[k] === undefined) delete tgt354[k]; }
+              if (idx.has(id)) { const tgt354 = arr[idx.get(id)]; Object.assign(tgt354, storeClone323(ch.patch)); for (const k of Object.keys(ch.patch)) if (ch.patch[k] === undefined) delete tgt354[k]; sweepPaint361(idx.get(id)); }
               else if (ch.canon !== undefined) {
                 /* APOC-V310: resolve the patch against the stored
                    id-less (or differently id'd) copy by canon, land
@@ -4761,7 +4790,7 @@ setInterval(loadSharedEntries, 60000);
                    store can address it from now on. */
                 let ci = arr.findIndex(r => r && !r.id && markersCanonEq(r, ch.canon));
                 if (ci < 0) ci = arr.findIndex(r => r && drawCanonEqNoId310(r, ch.canon));
-                if (ci >= 0) { const tgt = arr[ci]; Object.assign(tgt, storeClone323(ch.patch)); for (const k of Object.keys(ch.patch)) if (ch.patch[k] === undefined) delete tgt[k]; tgt.id = id; idx.set(id, ci); }
+                if (ci >= 0) { const tgt = arr[ci]; Object.assign(tgt, storeClone323(ch.patch)); for (const k of Object.keys(ch.patch)) if (ch.patch[k] === undefined) delete tgt[k]; tgt.id = id; idx.set(id, ci); sweepPaint361(ci); }
                 else dropped++;
               }
               else dropped++;
@@ -7768,6 +7797,30 @@ setInterval(loadSharedEntries, 60000);
   function drawSnapshot(){ return JSON.stringify({ items: drawItems, layers: drawLayers }); }
   async function saveDraw(){
     syncDoorSegs();
+    /* APOC-V361 (D3): one paint item per layer, enforced at the save
+       choke point. The paint path's own construction allows exactly
+       one live canvas per layer: paintCache holds a single rec per
+       layer, ensurePaint loads paintItemFor's FIRST match, and
+       serializePaint writes only that match. Any further paint item
+       for the same layer is therefore never the live canvas — it is
+       a snapshot of the same canvas that the save/load race pushed
+       as a second record (a load that lands between a stroke's
+       serialize and its save evicts the new item from memory; the
+       next stroke then creates and pushes a second one). A save
+       drops every paint item for a layer after the first, so the
+       layer's paint always lands in its single item; syncDraw
+       applies the same rule to the fresh row for duplicates this
+       page never loaded. */
+    {
+      const seenPaint361 = new Set();
+      drawItems = drawItems.filter(it => {
+        if (!it || it.type !== "paint") return true;
+        const lid361 = layerOf(it);
+        if (seenPaint361.has(lid361)) return false;
+        seenPaint361.add(lid361);
+        return true;
+      });
+    }
     /* APOC-V310: creation-time ids — every item in the live array
        carries a stable id BEFORE the diff, so a newly drawn item
        is written to the store WITH its id (never id-less), and a
@@ -9254,29 +9307,76 @@ setInterval(loadSharedEntries, 60000);
     return { w: Math.max(2, Math.round(MW * s)), h: Math.max(2, Math.round(MH * s)) };
   }
   function paintItemFor(layerId){ return drawItems.find(it => it.type === "paint" && layerOf(it) === layerId) || null; }
+  /* APOC-V361 (D1): per-stroke base snapshot of the layer canvas, armed
+     by ensurePaint — the one entry every raster stroke begins through
+     (paint, erase, clone, spray, smudge, bucket, gradient, patch).
+     serializePaint compares the canvas against this snapshot pixel by
+     pixel, so a stroke that changed zero pixels is detected exactly,
+     independent of how the stored data URL was encoded. */
+  function paintSnapCanvas(canvas){
+    const c = document.createElement("canvas");
+    c.width = canvas.width; c.height = canvas.height;
+    c.getContext("2d").drawImage(canvas, 0, 0);
+    return c;
+  }
+  function paintCanvasChanged(rec){
+    if (!rec.base) return true;
+    if (rec.base.width !== rec.canvas.width || rec.base.height !== rec.canvas.height) return true;
+    try {
+      const a = rec.ctx.getImageData(0, 0, rec.canvas.width, rec.canvas.height).data;
+      const b = rec.base.getContext("2d").getImageData(0, 0, rec.base.width, rec.base.height).data;
+      if (a.length !== b.length) return true;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
+      return false;
+    } catch(e) { return true; }
+  }
+  function paintCanvasBlank(rec){
+    try {
+      const a = rec.ctx.getImageData(0, 0, rec.canvas.width, rec.canvas.height).data;
+      for (let i = 3; i < a.length; i += 4) if (a[i] !== 0) return false;
+      return true;
+    } catch(e) { return false; }
+  }
   async function ensurePaint(layerId){
     const it = paintItemFor(layerId);
     const cached = paintCache.get(layerId);
-    if (cached && cached.data === (it ? it.data : null) && cached.mapId === currentMapId) return cached;
+    if (cached && cached.data === (it ? it.data : null) && cached.mapId === currentMapId) { cached.base = paintSnapCanvas(cached.canvas); return cached; }
     const { w, h } = paintDims();
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const rec = { data: it ? it.data : null, mapId: currentMapId, canvas, ctx: canvas.getContext("2d") };
     paintCache.set(layerId, rec);
     if (it && it.data) { try { const im = await loadCanvasImage(it.data); rec.ctx.drawImage(im, 0, 0, w, h); } catch(e) { /* unreadable paint data — start blank */ } }
+    rec.base = paintSnapCanvas(canvas);
     return rec;
   }
+  /* APOC-V361 (D1): serializePaint returns whether the layer's paint
+     actually changed. A stroke whose canvas is pixel-identical to the
+     base snapshot armed at stroke begin changed nothing: it creates
+     no paint item (a blank canvas on a paint-free layer is not an
+     item) and updates none, so the caller performs no save. A stroke
+     that did move pixels serializes exactly as before. */
   function serializePaint(layerId){
     const rec = paintCache.get(layerId);
-    if (!rec) return;
+    if (!rec) return false;
+    const it = paintItemFor(layerId);
+    if (!paintCanvasChanged(rec)) { rec.base = paintSnapCanvas(rec.canvas); return false; }
     let data = "";
     try { data = rec.canvas.toDataURL("image/webp", 0.85); } catch(e) { data = ""; }
     if (!data || !data.startsWith("data:image/webp")) { try { data = rec.canvas.toDataURL("image/png"); } catch(e) { data = ""; } }
-    if (!data) return;
-    let it = paintItemFor(layerId);
-    if (!it) { it = { type: "paint", data, ...patchForLayer(layerId) }; drawItems.push(it); }
-    else it.data = data;
+    if (!data) return false;
+    if (!it) {
+      if (paintCanvasBlank(rec)) { rec.base = paintSnapCanvas(rec.canvas); return false; }
+      drawItems.push({ type: "paint", data, ...patchForLayer(layerId) });
+      rec.data = data;
+      rec.base = paintSnapCanvas(rec.canvas);
+      return true;
+    }
+    if (it.data === data) { rec.data = data; rec.base = paintSnapCanvas(rec.canvas); return false; }
+    it.data = data;
     rec.data = data;
+    rec.base = paintSnapCanvas(rec.canvas);
+    return true;
   }
   function patchForLayer(layerId){ const def = drawLayerDef(layerId); return { layer: def.id, gm: !!def.gm }; }
   function layerLop(id){ const d = drawLayerDef(id); return typeof d.opacity === "number" ? d.opacity : 1; }
@@ -9333,13 +9433,24 @@ setInterval(loadSharedEntries, 60000);
     if (!paintLive) paintLive = L.imageOverlay(url, frameBounds(), { interactive: false, opacity: layerLop(layerId) }).addTo(paintFx);
     else { paintLive.setUrl(url); paintLive.setBounds(frameBounds()); paintLive.setOpacity(layerLop(layerId)); }
   }
-  async function endRasterStroke(layerId){
+  async function endRasterStroke(layerId, tool361){
     if (paintLive) { paintFx.removeLayer(paintLive); paintLive = null; }
     if (window.__psPreviewEl) { try { window.__psPreviewEl.remove(); } catch(e) {} window.__psPreviewEl = null; window.__psPreviewRec = null; }
-    serializePaint(layerId);
+    const changed361 = serializePaint(layerId);
+    if (!changed361) {
+      /* APOC-V361 (D1): a zero-change raster stroke leaves no trace —
+         no paint item was created, no save runs, and the status line
+         is not overwritten with a save claim. A zero-change smudge
+         says so on #drawStatus, the only feedback surface; every
+         other tool's zero-change exit leaves the status line (and
+         the store) exactly as it found them. */
+      if (tool361 === "smudge") drawStatusEl.textContent = "Nothing to smudge on this layer.";
+      return true;
+    }
     const ok = await saveDraw(); renderDraw();
     drawStatusEl.textContent = ok ? "Painting saved — the table sees it." : "Painting didn't save — refreshed.";
     if (!ok) { paintCache.delete(layerId); loadDraw(true); }
+    return ok;
   }
   let paintStroke = null;
   function paintXY(rec, p){ return { x: p.x / 100 * rec.canvas.width, y: p.y / 100 * rec.canvas.height }; }
@@ -11148,7 +11259,7 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
     }
   });
   map.on("mouseup", async e => {
-    if (psSmudge) { const l = psSmudge.layerId; psSmudge = null; await endRasterStroke(l); return; }
+    if (psSmudge) { const l = psSmudge.layerId; psSmudge = null; await endRasterStroke(l, "smudge"); return; }
     if (!psStart) return;
     const st = psStart; psStart = null; previewLayer.clearLayers();
     if (armedMode !== "draw") return;
@@ -14648,7 +14759,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-2006";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-1957";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
