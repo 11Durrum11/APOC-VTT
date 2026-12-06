@@ -8917,7 +8917,7 @@ setInterval(loadSharedEntries, 60000);
     const id = data && data.value && MAPS[data.value.mapId] ? data.value.mapId : "faerun";
     if (id !== currentMapId) switchMap(id);
   }
-  $("mapSelect").addEventListener("change", async () => { switchMap($("mapSelect").value); await saveActiveMap(); });
+  $("mapSelect").addEventListener("change", async () => { switchMap($("mapSelect").value); if (currentMapId === $("mapSelect").value) await saveActiveMap(); });   /* APOC-V366 (land383): save the active map ONLY when the switch actually took — before this, a switch that no-oped (def not registered yet) still wrote the unloaded id into vtt_active, so the shared active row and the page's current map diverged and later loaders (loadActiveMap / loadDropRegistry) thrashed against the stale row; work done in that window (e.g. a Room Builder room + its door toggle) landed on the wrong map's store while the UI named another */
   loadActiveMap();
   setInterval(loadActiveMap, 60000);
 
@@ -9903,6 +9903,13 @@ setInterval(loadSharedEntries, 60000);
      copy also lands in IndexedDB on the dropping device. ---- */
   const DROP_BUCKET = "cody-artwork", DROP_REG_KEY = "vtt_dropmaps";
   let dropMaps = [];
+  /* APOC-V366 (land383): session tombstones for removed maps — a map
+     removed through EITHER removal path lands here, and
+     loadDropRegistry never re-registers a tombstoned id (a registry
+     read already in flight when the removal lands can otherwise
+     resurrect the removed map's def for the rest of the session). */
+  const removedDropIds = new Set();
+  window.__apocRemovedMapIds = removedDropIds;
   const localOnlyIds = new Set();
   const dropCell = (w, h) => Math.max(10, Math.round(Math.max(w, h) / 60));
   function dropPublicUrl(path){ return `${SUPABASE_URL}/storage/v1/object/public/${DROP_BUCKET}/${path}`; }
@@ -9916,7 +9923,7 @@ setInterval(loadSharedEntries, 60000);
     if (!db) return;
     const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", DROP_REG_KEY).maybeSingle();
     if (error) return;
-    const list = (data && data.value && Array.isArray(data.value.maps)) ? data.value.maps : [];
+    const list = ((data && data.value && Array.isArray(data.value.maps)) ? data.value.maps : []).filter(rec => !removedDropIds.has(rec.id));   /* APOC-V366: tombstoned (removed-this-session) maps never re-register */
     dropMaps = list;
     for (const rec of list) if (!MAPS[rec.id]) registerDropMap(rec);
     for (const opt of [...$("mapSelect").querySelectorAll("option")]) {
@@ -10380,7 +10387,30 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
   const rdBtn = $("roomDoorBtn"); if (rdBtn) rdBtn.addEventListener("click", async () => {
     const rec = selectedRoom(); if (!rec || !rec.doorId) { roomStatus("Pick a room with a door first."); return; }
     const door = lightState.walls.find(w => w.id === rec.doorId); if (!door) { roomStatus("That room's door is gone."); return; }
-    door.open = !door.open; const ok = await saveLighting(); renderLighting();
+    door.open = !door.open;
+    let ok = await saveLighting();
+    /* APOC-V366 (land383): VERIFY the flip in the shared store before
+       claiming it — saveLighting rides Store.putValue, whose canonical
+       equality skip can return true while the stored row keeps the old
+       open flag (the audit's R6: the status claimed "Door opened —
+       saved." while the shared vtt_light row stayed byte-identical).
+       Re-read the row; if the door's stored open flag is not the
+       flipped one, retry ONCE with a verbatim whole-row putRow (no
+       equality skip) and re-verify. The status line only claims
+       success when the store itself shows the flip. */
+    const storedDoorOpen366 = async () => {
+      try {
+        const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", lightKey()).maybeSingle();
+        if (error || !data || !data.value || !Array.isArray(data.value.walls)) return null;
+        const sw = data.value.walls.find(w => w.id === door.id);
+        return sw ? !!sw.open : null;
+      } catch (e) { return null; }
+    };
+    if (ok && (await storedDoorOpen366()) !== !!door.open) ok = false;
+    if (!ok) {
+      try { if (await Store.putRow(lightKey(), lightState)) ok = (await storedDoorOpen366()) === !!door.open; } catch (e) {}
+    }
+    renderLighting();
     roomStatus(ok ? `Door ${door.open ? "opened" : "closed"} — saved.` : "Door change didn't save — refreshed."); if (!ok) loadLighting(true);
   });
   const rrBtn = $("roomRerollBtn"); if (rrBtn) rrBtn.addEventListener("click", async () => {
@@ -10826,13 +10856,34 @@ if (typeof window !== "undefined") { window.convertDd2vtt = convertDd2vtt; windo
        Before this, the record stayed stale on the deleted map for
        seconds. */
     if (currentMapId === id) { await Store.mergeRow(ACTIVE_KEY, { mapId: "faerun" }); switchMap("faerun"); }
+    /* APOC-V366 (land383): FULL removal, mirroring the Maps Repository
+       shelf ✕ path (removeMap) — before this, the def deletion and the
+       switcher-option removal sat AFTER the storage / IndexedDB
+       traffic, so for seconds after the click (and for the rest of
+       the session if that traffic stalled) the removed map's def
+       stayed alive in MAPS / __apocShelf.def(id) while its registry
+       record was already gone: a half-alive map. Now: tombstone +
+       registry filter first, the def and its option are deleted
+       synchronously off that in-memory change — ahead of the
+       registry save and the bucket / IndexedDB traffic alike — and
+       BOTH bucket files (map + thumb, as the shelf removes) are
+       deleted. The v3.40 fallback ordering above is unchanged: the
+       vtt_active fallback write still lands first. */
+    removedDropIds.add(id);
     dropMaps = dropMaps.filter(m => m.id !== id);
-    await saveDropRegistry();
-    if (rec && rec.path) { try { await db.storage.from(DROP_BUCKET).remove([rec.path]); } catch(e) {  } }
-    await idbDel(id);
+    /* APOC-V366b: the def + switcher option are deleted NOW, off the
+       in-memory registry change — NOT after the registry save. The
+       save's network round-trip can stall for seconds (or hang), and
+       every moment the def outlives the registry change the map is
+       half-alive in the switcher / __apocShelf.def. The save still
+       lands before the bucket / IndexedDB traffic, as before. */
+    delete MAPS[id];
     const opt = $("mapSelect").querySelector(`option[value="${id}"]`);
     if (opt) opt.remove();
-    delete MAPS[id];
+    await saveDropRegistry();
+    const paths366 = rec ? [rec.path, rec.thumb].filter(Boolean) : [];
+    if (paths366.length) { try { await db.storage.from(DROP_BUCKET).remove(paths366); } catch(e) {  } }
+    await idbDel(id);
     drawStatusEl.textContent = `"${def.name}" removed from the switcher.`;
   });
   (async () => {
@@ -14856,7 +14907,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-05-1950";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-05-2024";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
@@ -15114,6 +15165,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
        fallback (and its shared vtt_active write) lands BEFORE this
        removal's registry / storage traffic, not behind it. */
     if (window.__apocShelf && window.__apocShelf.current() === rec.id) await window.__apocShelf.loadFaerun();
+    if (window.__apocRemovedMapIds) window.__apocRemovedMapIds.add(rec.id);   /* APOC-V366: tombstone, shared with the #dropRemoveBtn path — a stale registry read must not resurrect this map's def */
     if (window.__apocShelf) { window.__apocShelf.setRecs(window.__apocShelf.recs().filter(function(m){ return m.id !== rec.id; })); await window.__apocShelf.saveRegistry(); }
     var paths = [rec.path, rec.thumb].filter(Boolean);
     if (paths.length && window.__apocShelf) await window.__apocShelf.removeFiles(paths);
@@ -19179,7 +19231,8 @@ body:not(.vtt-dm-edit) #zoomBarGrip{display:block!important;cursor:grab}
     return grid;
   }
   var baseAssetTotal = 0;
-  function refreshAssetCount(){ if (countEl) countEl.textContent = "— " + (baseAssetTotal + uploads.length) + " assets"; }   /* APOC-V322: the header count is the built-in total PLUS the shared Uploads — it used to omit Uploads entirely, so a confirmed add never moved it */
+  function refreshAssetCount(){ if (countEl) countEl.textContent = "— " + (baseAssetTotal + (window.__apocNewArtCount || 0) + uploads.length) + " assets"; }   /* APOC-V322: the header count is the built-in total PLUS the shared Uploads — it used to omit Uploads entirely, so a confirmed add never moved it. APOC-V366 (land383): PLUS the New art steampunk set — that set lives in its own later script block and publishes its registry size as window.__apocNewArtCount; the total is reconciled HERE, at the computation, so the published total counts every registered asset exactly once and equals the sum of the folder heads (223 + 800 = 1023 on the shipped registries) */
+  window.__apocRefreshAssetCount = refreshAssetCount;
   function buildTree(){
     catsEl.innerHTML = "";
     var PD = CAT("propDefs") || {};
@@ -25049,6 +25102,13 @@ if (typeof window !== "undefined") { window.convertFoundryScene = convertFoundry
     ["tokz-web", "Marker \u2014 web symbol", "Tokens, standees & markers", 1, 1],
     ["tokz-gear-rosette", "Marker \u2014 gear rosette", "Tokens, standees & markers", 1, 1]
   ];
+  /* APOC-V366 (land383): publish this registry's size for the Library
+     header total — the assets block's refreshAssetCount() reconciles
+     it there, at the computation, so the published #assetCount total
+     counts this set exactly once (it used to be silently excluded:
+     the total read 223 while the folder heads summed to 1023). */
+  window.__apocNewArtCount = NEWART.length;
+  try { if (typeof window.__apocRefreshAssetCount === "function") window.__apocRefreshAssetCount(); } catch(e){}
   var PUB2 = "https://gjvebpbxggmumtslidej.supabase.co/storage/v1/object/public/cody-artwork/vtt-assets2/";
   function arLayerPatch2(){
     var s = $("drawLayerSel"); var v = s ? s.value : "shared";
