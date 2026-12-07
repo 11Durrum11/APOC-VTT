@@ -4236,6 +4236,21 @@ setInterval(loadSharedEntries, 60000);
        re-renders once from the cache even when the row is unchanged. */
     const viewStale = !markersCanonEq(markers, Store.list(key));
     const changed = Store.ingest(key, incoming);
+    /* APOC-V373 (v3.72, land390): a load that started under another
+       map must never APPLY to this view. The fetch above resolves
+       whenever the network answers — after a map switch, if one
+       landed mid-flight (boot: the big faerun row racing
+       loadActiveMap's switch; the 60 s poll and the realtime routed
+       loads racing a switch the same way). The ingest into the Store
+       cache is correct and stays — the cache is keyed, the data is
+       that row's own — but assigning the stale collection to the
+       live `markers` array and drawing it rendered the previous
+       map's pins on the viewed map, where they stayed until the
+       next corrective load (Shaun's live report, 2026-12-06:
+       "all the pins from any other map are right there in your
+       face" on every map). The viewed map's own load, already run
+       by switchMap, renders its own pins. */
+    if (key !== markersKey()) return;
     if (!changed && !viewStale) { maybeBackfillGrp(); maybeMigrateAtlas(); return; }
     markers = Store.list(key);
     draw();
@@ -5764,13 +5779,25 @@ setInterval(loadSharedEntries, 60000);
   async function loadPlaces(quiet){
     if (currentMapId === "faerun") { places = []; placeShadow = []; placeAppliedKey = ""; drawPlaces(); refreshPlaceUI(); return; }
     if (placeSaveActive > 0) { placeLoadDeferred = true; return; }
-    const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", placesKey()).maybeSingle();
+    /* APOC-V373 (v3.72, land390): the row key is captured BEFORE the
+       fetch. placesKey() used to be re-read after the await, so a
+       load that started on one map ingested that map's places under
+       the NEW map's key — poisoning the new map's Store cache with
+       foreign records — and rendered them on the new map whenever a
+       switch landed mid-fetch (the places half of Shaun's
+       2026-12-06 cross-map pin bleed; probe536 RACE-P put the
+       Bastion's 14 places on empty Saint James). Now the ingest goes
+       to the row the data actually came from, and the view
+       application below is skipped when the map has changed. */
+    const key = placesKey();
+    const { data, error } = await db.from(SETTINGS_TABLE).select("value").eq("key", key).maybeSingle();
     if (error) { if (!quiet) setStatus("This map's places could not be loaded — try again in a few seconds."); return; }
     const incoming = (data && data.value && Array.isArray(data.value.places)) ? data.value.places : [];
-    const changed = Store.ingest(placesKey(), incoming);
-    if (!changed && placeAppliedKey === placesKey()) { refreshPlaceUI(); return; }
-    placeAppliedKey = placesKey();
-    places = changed ? incoming : storeClone323(Store.list(placesKey()));
+    const changed = Store.ingest(key, incoming);
+    if (key !== placesKey()) return;
+    if (!changed && placeAppliedKey === key) { refreshPlaceUI(); return; }
+    placeAppliedKey = key;
+    places = changed ? incoming : storeClone323(Store.list(key));
     placeShadow = storeClone323(places);
     drawPlaces();
     /* APOC-V303: place dots are banding obstacles for the markers
@@ -15282,7 +15309,7 @@ async function finish(typeKey, cols, rows, grid, roomAt, rooms, _unused, rng, ex
 })();
 </script>
 <script>
-                var BUILD_STAMP = "2026-12-06-0623";         fetch("version.json", { cache: "no-store" })
+                var BUILD_STAMP = "2026-12-06-1804";         fetch("version.json", { cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
             var el = document.getElementById("siteVersion");
